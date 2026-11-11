@@ -1,5 +1,20 @@
 # Changelog
 
+## 7.4.1 - Unreleased
+
+- Reviewed upstream `release-7.4.1` at `108d8922c2073b0950281bc3f8ed86782e527fff`.
+- Fixed `image restore` to send the required datastore ID and restore-options
+  template. Both `--datastore` and `-d` accept numeric IDs. The official
+  `--no-nic`, `--no-ip`, `--name`, `--increment`, and `--disk-id` options are forwarded.
+- Invalid or missing datastore IDs fail before submitting a restore request.
+- Added local wire contracts for 7.4.0/7.4.1 through PyONE, raw XML-RPC, and
+  automatic routing, including authorization and VM-group errors without replay.
+- Retained the 7.0 profile and PyONE `>=7.3.80,<7.5`; `7.3.80` is still the latest
+  published PyONE version at the time of this audit.
+
+No live 7.4.1 validation or package publication was performed. See
+`docs/upstream-compatibility.mdx` for the source comparison and remaining gates.
+
 ## 7.4.0 - 2026-08-11
 
 This release targets OpenNebula 7.4.x while retaining the shipped 7.0.x compatibility profile.

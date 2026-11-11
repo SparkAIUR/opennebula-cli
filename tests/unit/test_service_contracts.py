@@ -140,6 +140,24 @@ def test_vm_poweroff_does_not_replay_after_api_error() -> None:
     assert transport.calls == [("one.vm.action", ("poweroff", 9))]
 
 
+@pytest.mark.parametrize("datastore", ["", "-1", "not-an-id"])
+def test_image_restore_rejects_invalid_datastore_without_contact(datastore: str) -> None:
+    transport = StubTransport({"one.image.restore": "42 51"})
+    with pytest.raises(ApiError, match="datastore"):
+        run_official_command(transport, "image", "restore", ["7", f"--datastore={datastore}"])
+    assert transport.calls == []
+
+
+def test_image_restore_quotes_template_values() -> None:
+    transport = StubTransport({"one.image.restore": "42 51"})
+    run_official_command(
+        transport, "image", "restore", ["7", "-d", "0", "--name", 'e2e-"quoted"\\name']
+    )
+    assert transport.calls == [
+        ("one.image.restore", (7, 0, 'NAME = "e2e-\\"quoted\\"\\\\name"\n'))
+    ]
+
+
 def test_vm_disk_attach_builds_single_disk_template() -> None:
     transport = StubTransport({"one.vm.attach": True})
     service = VmService(transport)

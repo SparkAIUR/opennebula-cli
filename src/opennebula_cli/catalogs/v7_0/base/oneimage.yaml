@@ -344,12 +344,26 @@ commands:
     args:
     - name: imageid
       type: str
-    options: []
+    options:
+    - name: datastore
+      aliases: [-d]
+      type: int
+      required: true
+    - name: no-nic
+      type: bool
+    - name: no-ip
+      type: bool
+    - name: name
+      type: str
+    - name: increment
+      type: int
+    - name: disk-id
+      type: int
     parity:
       status: implemented
       source: official-cli
-      notes: Captured OpenNebula 7.0.2 command coverage; validated locally with fake/static
-        tests only.
+      notes: Required datastore and restore options validated through local XML-RPC
+        fixtures for 7.4.0 and 7.4.1. Disposable live restore validation remains open.
   show:
     aliases: []
     handler: rpc

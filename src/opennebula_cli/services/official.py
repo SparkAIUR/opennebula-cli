@@ -79,6 +79,8 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
             normalized = name.replace("-", "_")
             if separator:
                 options[normalized] = value
+            elif normalized in {"no_nic", "no_ip"}:
+                flags.add(normalized)
             elif index + 1 < len(argv) and not argv[index + 1].startswith("-"):
                 options[normalized] = argv[index + 1]
                 index += 1
@@ -738,7 +740,28 @@ def _run_image(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) ->
         )
     if verb == "restore":
         image_id = int(require_positionals(parsed, 1, "restore <imageid>")[0])
-        transport.call(f"{prefix}.restore", image_id)
+        datastore = parsed.options.get("datastore", parsed.options.get("d"))
+        if datastore is None:
+            raise ApiError("image restore requires --datastore <id> (or -d <id>).")
+        try:
+            datastore_id = int(datastore)
+        except ValueError as exc:
+            raise ApiError("image restore datastore must be a non-negative integer ID.") from exc
+        if datastore_id < 0:
+            raise ApiError("image restore datastore must be a non-negative integer ID.")
+        restore_options: list[str] = []
+        for flag in ("no_nic", "no_ip"):
+            if flag in parsed.flags:
+                restore_options.append(f'{flag.upper()} = "YES"')
+        for option, key in (
+            ("name", "NAME"),
+            ("increment", "INCREMENT_ID"),
+            ("disk_id", "DISK_ID"),
+        ):
+            if option in parsed.options:
+                restore_options.append(f"{key} = {quote_template_value(parsed.options[option])}")
+        options_template = "\n".join(restore_options) + ("\n" if restore_options else "")
+        transport.call(f"{prefix}.restore", image_id, datastore_id, options_template)
         return _ack("image", image_id, verb)
     if verb in {"snapshot-delete", "snapshot-flatten", "snapshot-revert"}:
         positionals = require_positionals(parsed, 2, f"{verb} <imageid> <snapshot_id>")

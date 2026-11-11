@@ -1,0 +1,83 @@
+# Upstream compatibility audit
+
+Reviewed on 2026-11-11. The development package version is `7.4.1`; this audit
+does not publish a package or establish live 7.4.1 acceptance.
+
+## Source revisions
+
+| Reference | Commit | Use |
+| --- | --- | --- |
+| `release-7.4.0` | `fe684f0c433aacf574504fc297c9fced09cdd955` | Previous compatibility baseline |
+| `release-7.4.1` | `108d8922c2073b0950281bc3f8ed86782e527fff` | Latest stable upstream tag fetched |
+| `one-7.4` | `a6bd64d67792c353cc5f51ec808226f507775863` | Maintenance branch, marked 7.4.2 |
+
+Source: [OpenNebula/one](https://github.com/OpenNebula/one/tree/release-7.4.1).
+The source checkout was fetched separately from this CLI repository. Compare
+the stable tags, rather than moving `master`, when repeating the audit:
+
+```bash
+git fetch origin tag release-7.4.0 tag release-7.4.1
+git diff release-7.4.0 release-7.4.1 -- src/rm/xml-rpc src/rm/api src/oca/python src/oca/ruby src/cli share/doc/xsd
+```
+
+Run those commands inside an upstream `OpenNebula/one` checkout.
+
+## Interface findings
+
+| Upstream change | CLI treatment |
+| --- | --- |
+| XML-RPC method names and signature strings are unchanged | Retain the 7.4 profile for patch releases |
+| `one.image.restore` now returns authorization failures correctly | Propagate `ApiFault` without replay; fix our pre-existing missing datastore and options arguments |
+| `one.vm.vmgroupadd` rejects VMs already in a group | Propagate the action error without retrying or removing membership |
+| Group update/admin authorization and unchanged-VLAN authorization are corrected | Keep server-side authorization; no local bypass or retry |
+| `REUSE_ADDRESS` added to the configuration XSD | No object-model change; resource XSDs and PyONE runtime are unchanged |
+| Address-range parsing preserves order | Continue preserving server vector order |
+| Official `onevm ssh`/`port-forward` now consider PCI NICs | Our compatibility verbs return VM metadata; they do not open an interactive connection |
+| Official `onezone serversync --keep-ha` preserves HA settings | `serversync` remains an unsupported local administration operation |
+| `RAW/DATA_VMX` removed from upstream CLI guidance | No hard-coded template-field allowlist is added here |
+
+OneFlow and OneGate service paths show no changes between the stable tags.
+OneForm changes its driver IPAM symlink management to preserve existing regular
+files and removes the dummy driver's IPAM symlink. Its REST routes are unchanged.
+The maintenance branch differs from 7.4.1 only in version markers within the
+reviewed CLI, Python/Ruby OCA, XML-RPC/API, and schema paths. This does not claim
+support for unreleased 7.4.2 or development `master`.
+
+PyPI still lists PyONE `7.3.80` as the latest published version at this audit.
+The existing `>=7.3.80,<7.5` requirement is retained, with both forced backends
+and automatic routing exercised locally.
+
+## Restore contract
+
+```bash
+one --output json image restore 18 --datastore 2 --no-ip --name e2e-restored
+oneimage restore 18 -d 2 --increment 0 --disk-id 1
+```
+
+These operations create resources. A numeric datastore ID is required.
+The service sends `one.image.restore(session, image_id, datastore_id, options)`.
+Boolean flags become `NO_NIC`/`NO_IP`; value options become `NAME`,
+`INCREMENT_ID`, and `DISK_ID` in an escaped OpenNebula template. The existing
+acknowledgement output is retained.
+
+## Validation and remaining gates
+
+The baseline local suite passed with 187 tests and 29 environment-dependent
+skips. Before the fix, the new protocol matrix produced 18 failures and 18
+passes: restore requests omitted two required arguments. The corrected matrix
+exercises 7.4.0 and 7.4.1 version strings with PyONE, raw XML-RPC, and automatic
+routing. The original dual-backend 7.0.2 contract remains in place.
+
+Final local verification passed: 229 tests, 29 environment-dependent skips;
+Ruff; mypy on 177 source files; catalog schema and command coverage checks;
+release-version check for `v7.4.1`; and source/wheel builds. The focused 7.4
+protocol matrix passed all 38 cases, including CLI argument forwarding.
+
+The local XML-RPC server fixtures enforce wire signatures and error responses;
+they do not run the OpenNebula authorization engine or lifecycle manager.
+Historical DR 7.4.0 read-only evidence remains recorded in `testing.mdx` and
+the changelog. No live 7.4.1 server was accessed in this update.
+
+Before enabling changed mutations, validate backup restore and duplicate
+VM-group membership against disposable `e2e-*` resources on 7.4.1. The existing
+7.4 mutation and configured-OneForm live-validation gates remain open.

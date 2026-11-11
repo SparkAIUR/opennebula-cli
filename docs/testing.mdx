@@ -10,7 +10,7 @@ uv run mypy src
 uv run pytest
 uv run python tools/check_catalog_schema.py
 uv run python tools/check_command_coverage.py
-uv run python tools/check_release_version.py --tag v7.4.0
+uv run python tools/check_release_version.py --tag v7.4.1
 uv build
 ```
 
@@ -30,6 +30,17 @@ just snapshot
 - integration and unit coverage for workflow template rendering and workflow VM initialization paths
 - contract and golden tests for imported private live observations
 - E2E tests for live OpenNebula validation when environment variables are present
+
+The [7.4.1 upstream audit](upstream-compatibility) records the tagged source
+comparison and the local XML-RPC protocol matrix. Run it separately with:
+
+```bash
+uv run pytest tests/integration/test_local_741_contract.py
+```
+
+This matrix covers version negotiation, VM reads, backup restore arguments,
+authorization errors, and existing VM-group membership errors through PyONE,
+raw XML-RPC, and automatic routing. It is local fixture evidence.
 
 ## Read-only live capture
 
