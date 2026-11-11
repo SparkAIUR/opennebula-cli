@@ -5,6 +5,7 @@ from typing import Any
 from opennebula_cli.sdk.exceptions import ApiError
 from opennebula_cli.sdk.models.common import Ack, normalize_value
 from opennebula_cli.services.image import ImageService
+from opennebula_cli.services.official import run_official_command
 from opennebula_cli.services.raw import RawService
 from opennebula_cli.services.template import TemplateService
 from opennebula_cli.services.vm import VmService
@@ -98,6 +99,24 @@ def test_template_service_create_uses_allocate() -> None:
     assert result.resource == "template"
     assert result.id == 17
     assert transport.calls == [("one.template.allocate", ('NAME = "created-template"',))]
+
+
+def test_official_template_update_uses_integer_merge_mode(tmp_path: Any) -> None:
+    template_file = tmp_path / "patch.one"
+    template_file.write_text('CONTEXT = [ ADDED = "beta" ]\n', encoding="utf-8")
+    transport = StubTransport({"one.template.update": True})
+
+    result = run_official_command(
+        transport,
+        "template",
+        "update",
+        ["92", "--file", str(template_file), "--append"],
+    )
+
+    assert result == Ack(resource="template", id=92, action="update")
+    assert transport.calls == [
+        ("one.template.update", (92, 'CONTEXT = [ ADDED = "beta" ]\n', 1))
+    ]
 
 
 def test_vm_poweroff_retries_pending_state() -> None:

@@ -308,7 +308,7 @@ def _generic_admin(
             ParsedArgs(positionals=positionals[1:], options=parsed.options, flags=parsed.flags)
         )
         append = "append" in parsed.flags or parsed.options.get("append", "").lower() == "true"
-        transport.call(f"{prefix}.update", resource_id, template_text, append)
+        transport.call(f"{prefix}.update", resource_id, template_text, 1 if append else 0)
         return _ack(family, resource_id, verb)
     raise ApiError(f"Unsupported generic admin command: {family} {verb}")
 
