@@ -8,7 +8,7 @@ from base64 import b64encode
 from collections.abc import Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urlparse, urlunparse
-from urllib.request import HTTPSHandler, Request, build_opener, urlopen
+from urllib.request import Request, urlopen
 
 from opennebula_cli.config.models import ResolvedConfig
 from opennebula_cli.sdk.exceptions import ApiError, PolicyError
@@ -20,14 +20,15 @@ from opennebula_cli.services.official import (
     parse_official_args,
     require_positionals,
 )
-from opennebula_cli.transports.rest import RejectRedirects
+from opennebula_cli.transports.rest import _direct_opener
 
 
 class OneFlowService:
     """Official oneflow command support over OneFlow REST."""
 
-    def __init__(self, config: ResolvedConfig) -> None:
+    def __init__(self, config: ResolvedConfig, *, _direct: bool = False) -> None:
         self._config = config
+        self._direct = _direct
 
     def run_official(self, verb: str, argv: list[str]) -> object:
         parsed = parse_official_args(argv)
@@ -166,13 +167,14 @@ class OneFlowService:
         request = Request(target_url, method=method, headers=headers, data=payload)
 
         connection = self._config.connection
-        context = self._ssl_context()
         try:
-            if connection.follow_redirects:
-                response = urlopen(request, timeout=connection.timeout, context=context)
-            else:
-                opener = build_opener(RejectRedirects(), HTTPSHandler(context=context))
+            if self._direct:
+                opener = _direct_opener(self._ssl_context(target_url))
                 response = opener.open(request, timeout=connection.timeout)
+            else:
+                response = urlopen(
+                    request, timeout=connection.timeout, context=self._ssl_context(connection.endpoint)
+                )
             with response:
                 data = bytes(response.read())
         except HTTPError as exc:
@@ -215,8 +217,8 @@ class OneFlowService:
         raw = f"{self._config.auth.username}:{self._config.auth.secret}".encode()
         return b64encode(raw).decode("ascii")
 
-    def _ssl_context(self) -> ssl.SSLContext | None:
-        if not self._config.connection.endpoint.startswith("https://"):
+    def _ssl_context(self, endpoint: str) -> ssl.SSLContext | None:
+        if not endpoint.startswith("https://"):
             return None
         context = ssl.create_default_context()
         if self._config.connection.cert_dir:

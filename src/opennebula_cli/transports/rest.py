@@ -9,14 +9,21 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    OpenerDirector,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
 
 from opennebula_cli.sdk.exceptions import ApiError, AuthError, ConnectionError
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-class RejectRedirects(HTTPRedirectHandler):
+class _RejectRedirects(HTTPRedirectHandler):
     def redirect_request(
         self,
         req: Request,
@@ -27,6 +34,10 @@ class RejectRedirects(HTTPRedirectHandler):
         newurl: str,
     ) -> Request | None:
         return None
+
+
+def _direct_opener(context: ssl.SSLContext | None) -> OpenerDirector:
+    return build_opener(ProxyHandler({}), _RejectRedirects(), HTTPSHandler(context=context))
 
 
 class JsonRestTransport:
@@ -41,6 +52,7 @@ class JsonRestTransport:
         timeout: float,
         verify_ssl: bool,
         cert_dir: str | None,
+        _direct: bool = False,
     ) -> None:
         parsed = urlsplit(base_url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -56,7 +68,11 @@ class JsonRestTransport:
             if not verify_ssl:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
-        self._opener = build_opener(RejectRedirects(), HTTPSHandler(context=context))
+        self._opener = (
+            _direct_opener(context)
+            if _direct
+            else build_opener(_RejectRedirects(), HTTPSHandler(context=context))
+        )
 
     @staticmethod
     def _safe_url(url: str) -> str:

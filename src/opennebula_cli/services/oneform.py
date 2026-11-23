@@ -14,8 +14,9 @@ from opennebula_cli.transports.rest import JsonRestTransport
 
 
 class _OneFormBase:
-    def __init__(self, config: ResolvedConfig) -> None:
+    def __init__(self, config: ResolvedConfig, *, _direct: bool = False) -> None:
         self._config = config
+        self._direct = _direct
         self._rest_transport: JsonRestTransport | None = None
 
     @property
@@ -42,6 +43,7 @@ class _OneFormBase:
             timeout=config.connection.timeout,
             verify_ssl=config.connection.verify_ssl,
             cert_dir=config.connection.cert_dir,
+            _direct=self._direct,
         )
         return self._rest_transport
 
@@ -153,8 +155,8 @@ class ProvisionService(_OneFormBase):
 class PreviewTemplateService(_OneFormBase):
     """Guard the two 7.4 wrappers whose stock server routes are absent."""
 
-    def __init__(self, config: ResolvedConfig, family: str) -> None:
-        super().__init__(config)
+    def __init__(self, config: ResolvedConfig, family: str, *, _direct: bool = False) -> None:
+        super().__init__(config, _direct=_direct)
         self._family = family
         self._route = (
             "provider-templates" if family == "provider-template" else "provision-templates"

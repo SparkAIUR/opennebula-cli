@@ -38,11 +38,11 @@ references and local XML-RPC protocol matrix for 7.4.0 through 7.4.2. Run the ma
 uv run pytest tests/integration/test_local_741_contract.py
 ```
 
-This matrix covers version negotiation, VM and image reads, image restore
-arguments and authorization faults, VM restore arguments and both three-field
-and five-field faults, and duplicate VM-group membership faults. It checks
-that each restore request is sent once through PyONE, raw XML-RPC, and automatic
-routing. It is local fixture evidence.
+The local matrix covers version negotiation, VM and image reads, VM restore
+arguments and both fault formats, and duplicate VM-group membership faults.
+It checks that image restore stops before contact, that a literal XML-RPC
+image restore reports authorization faults, and that raw mutations submit
+once when the connection drops.
 
 ## Read-only live capture
 
@@ -122,4 +122,4 @@ uv run python tools/validate_readonly_context.py --context <name> --expect-versi
 
 The validator forces each XML-RPC backend in turn, denies mutations, and checks
 the authenticated server version before listing resources on that backend.
-Authenticated validation requests reject redirects.
+Authenticated validation requests connect directly and reject redirects.

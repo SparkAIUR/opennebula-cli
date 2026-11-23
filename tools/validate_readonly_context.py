@@ -11,7 +11,7 @@ from opennebula_cli.sdk.client import OneClient
 
 
 def _config(context: str) -> ResolvedConfig:
-    config = merge_runtime_config(
+    return merge_runtime_config(
         profile_name=None,
         profile=None,
         context_name=context,
@@ -28,13 +28,11 @@ def _config(context: str) -> ResolvedConfig:
         verbose=0,
         debug=False,
         allow_service_env_overrides=False,
-    )
-    return config.model_copy(
-        update={
-            "mutation_policy": "deny",
-            "connection": config.connection.model_copy(update={"follow_redirects": False}),
-        }
-    )
+    ).model_copy(update={"mutation_policy": "deny"})
+
+
+def _validation_client(config: ResolvedConfig, backend: str) -> OneClient:
+    return OneClient._from_config(config, backend=backend, direct=True)
 
 
 def _check_family(
@@ -66,7 +64,7 @@ def validate(context: str, *, expect_version: str | None = None) -> dict[str, ob
     backends = summary["backends"]
     assert isinstance(backends, dict)
     for backend in ("pyone", "raw"):
-        client = OneClient.from_config(config, backend=backend)
+        client = _validation_client(config, backend)
         info = client.server_info()
         if expect_version is not None and info.version != expect_version:
             raise ValueError(f"{backend} returned an unexpected OpenNebula server version.")
@@ -90,8 +88,9 @@ def validate(context: str, *, expect_version: str | None = None) -> dict[str, ob
         backends[backend] = checks
 
     rest_checks: dict[str, object] = {}
+    rest_client = _validation_client(config, "raw")
     try:
-        flow_records = OneClient.from_config(config).flow.run_official("list", [])
+        flow_records = rest_client.flow.run_official("list", [])
         flow_roles = [role for record in flow_records for role in getattr(record, "roles", [])]
         rest_checks["oneflow"] = {
             "count": len(flow_records),
@@ -112,7 +111,7 @@ def validate(context: str, *, expect_version: str | None = None) -> dict[str, ob
     if "oneform" in config.connection.service_endpoints:
         try:
             rest_checks["oneform"] = {
-                "count": len(OneClient.from_config(config).form.list()),
+                "count": len(rest_client.form.list()),
                 "list": "pass",
             }
         except Exception as exc:

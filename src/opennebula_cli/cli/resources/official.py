@@ -10,7 +10,7 @@ from opennebula_cli.cli.error_handlers import raise_cli_error
 from opennebula_cli.cli.help_examples import command_epilog
 from opennebula_cli.cli.official_help_texts import official_command_description
 from opennebula_cli.cli.runtime import require_state
-from opennebula_cli.services.official import parse_restore_args
+from opennebula_cli.services.official import reject_image_restore
 
 COMMAND_CONTEXT = {"allow_extra_args": True, "ignore_unknown_options": True}
 VERSIONED_CAPABILITIES = {
@@ -45,11 +45,15 @@ def register_official_commands(app: typer.Typer, *, family: str, commands: list[
             command_name,
             help=_describe_official_command(family, command_name),
             context_settings=COMMAND_CONTEXT,
-            epilog=command_epilog(
-                family,
-                command_name,
-                "[official args/options] --output json",
-                caution="This command may change live resources depending on the official verb.",
+            epilog=(
+                None
+                if (family, command_name) == ("image", "restore")
+                else command_epilog(
+                    family,
+                    command_name,
+                    "[official args/options] --output json",
+                    caution="This command may change live resources depending on the official verb.",
+                )
             ),
         )(_make_official_command(family, command_name))
 
@@ -62,7 +66,7 @@ def _make_official_command(family: str, command_name: str) -> Any:
         try:
             args = list(ctx.args)
             if (family, command_name) == ("image", "restore"):
-                parse_restore_args(args, family)
+                reject_image_restore(args)
             client = state.client()
             capability = VERSIONED_CAPABILITIES.get((family, command_name))
             if capability is not None:

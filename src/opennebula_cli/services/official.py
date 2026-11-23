@@ -12,8 +12,9 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Never
 
-from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError
+from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError, UnsupportedCapabilityError
 from opennebula_cli.sdk.models.common import Ack, ensure_list, normalize_value, object_get
 from opennebula_cli.transports.base import OpenNebulaTransport
 
@@ -101,11 +102,13 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
     return ParsedArgs(positionals=positionals, options=options, flags=flags)
 
 
-def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
+def _parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
     value_options = {"--disk-id": "disk_id"}
     switches: set[str] = set()
     if family == "image":
-        value_options.update({"--datastore": "datastore", "-d": "datastore", "--name": "name"})
+        value_options.update(
+            {"--datastore": "datastore", "-d": "datastore", "--name": "name", "--disk_id": "disk_id"}
+        )
         switches = {"--no-nic", "--no-ip", "--no_nic", "--no_ip"}
     else:
         value_options["--increment"] = "increment"
@@ -121,11 +124,10 @@ def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
             token.partition("=") if token.startswith("--") else (token, "", "")
         )
         if family == "image" and option == "--increment":
-            raise ApiError("image restore uses the latest increment and rejects --increment.")
+            raise ApiError("image restore rejects explicit increment selection (--increment).")
         if option in switches:
             if separator:
                 raise ApiError(f"{family} restore {option} does not take a value.")
-            parsed.flags.add(option[2:].replace("-", "_"))
             continue
 
         key = value_options.get(option)
@@ -158,6 +160,22 @@ def _restore_id(value: str, label: str, *, minimum: int = 0) -> int:
     if not minimum <= identifier <= maximum or not re.fullmatch(r"[+-]?[0-9]+", value):
         raise ApiError(message)
     return identifier
+
+
+def reject_image_restore(argv: list[str]) -> Never:
+    parsed = _parse_restore_args(argv, "image")
+    _restore_id(parsed.positionals[0], "image ID")
+    datastore = parsed.options.get("datastore")
+    if datastore is None:
+        raise ApiError("image restore requires --datastore <id> (or -d <id>).")
+    _restore_id(datastore, "datastore")
+    if (disk := parsed.options.get("disk_id")) is not None:
+        _restore_id(disk, "disk ID")
+    raise UnsupportedCapabilityError(
+        "Image restore is unavailable for the 7.0 and 7.4 compatibility profiles "
+        "because OpenNebula cannot guarantee the recovery point.",
+        method="one.image.restore",
+    )
 
 
 def parse_id_list(value: str) -> list[int]:
@@ -431,9 +449,11 @@ def run_official_command(
 ) -> object:
     """Run a captured official command through XML-RPC-shaped operations."""
 
+    if (family, verb) == ("image", "restore"):
+        reject_image_restore(argv)
     parsed = (
-        parse_restore_args(argv, family)
-        if verb == "restore" and family in {"vm", "image"}
+        _parse_restore_args(argv, "vm")
+        if (family, verb) == ("vm", "restore")
         else parse_official_args(argv)
     )
     if verb in {"top"}:
@@ -801,24 +821,6 @@ def _run_image(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) ->
             action=verb,
             trailing_args=(enabled,),
         )
-    if verb == "restore":
-        image_id = _restore_id(parsed.positionals[0], "image ID")
-        datastore = parsed.options.get("datastore")
-        if datastore is None:
-            raise ApiError("image restore requires --datastore <id> (or -d <id>).")
-        datastore_id = _restore_id(datastore, "datastore")
-        restore_options: list[str] = []
-        for flag in ("no_nic", "no_ip"):
-            if flag in parsed.flags:
-                restore_options.append(f'{flag.upper()} = "YES"')
-        if (name := parsed.options.get("name")) is not None:
-            restore_options.append(f"NAME = {quote_template_value(name)}")
-        if (disk_id := parsed.options.get("disk_id")) is not None:
-            disk = _restore_id(disk_id, "disk ID")
-            restore_options.append(f"DISK_ID = {quote_template_value(disk)}")
-        options_template = "\n".join(restore_options) + ("\n" if restore_options else "")
-        transport.call(f"{prefix}.restore", image_id, datastore_id, options_template)
-        return _ack("image", image_id, verb)
     if verb in {"snapshot-delete", "snapshot-flatten", "snapshot-revert"}:
         positionals = require_positionals(parsed, 2, f"{verb} <imageid> <snapshot_id>")
         image_id = int(positionals[0])

@@ -237,17 +237,10 @@ Implemented but not yet fully live-validated on disposable fixtures:
 Workflow and state/context additions are validated through unit/integration test coverage and runnable docs examples.
 
 The 7.4.2 release includes local protocol coverage for 7.4.0 through 7.4.2
-via PyONE, raw XML-RPC, and automatic routing. `image restore` requires
-`--datastore ID` or `-d ID` and uses the latest increment. The CLI and SDK
-reject `--increment` for image restore before sending a request because
-OpenNebula can select an earlier increment if the requested increment is absent.
-
-```bash
-one --output json image restore 18 --datastore 2 --no-ip --name e2e-restored
-oneimage restore 18 -d 2 --disk-id 1
-```
-
-These commands create resources. Restore validation for this release is local.
+via PyONE, raw XML-RPC, and automatic routing. Image restore is unavailable
+through the CLI command and its SDK equivalent on the 7.0 and 7.4 profiles.
+OpenNebula can select an earlier recovery point even when no increment is
+specified. The command stops before contacting the server.
 
 ## Configuration and profiles
 

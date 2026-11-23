@@ -8,6 +8,8 @@ import re
 import ssl
 import xmlrpc.client
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+from urllib.request import Request
 
 from opennebula_cli.sdk.exceptions import (
     ApiError,
@@ -17,17 +19,30 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
+from opennebula_cli.transports.rest import _direct_opener
 
 if TYPE_CHECKING:
     from _typeshed import SizedBuffer
 
 
-class _PinnedRequestsTransport(xmlrpc.client.Transport):
-    def __init__(self, scheme: str, timeout: float, verify: bool | str) -> None:
+class _DirectXmlRpcTransport(xmlrpc.client.Transport):
+    def __init__(
+        self, endpoint: str, timeout: float, verify_ssl: bool, cert_dir: str | None
+    ) -> None:
         super().__init__()
-        self._scheme = scheme
+        self._scheme = urlsplit(endpoint).scheme
         self._timeout = timeout
-        self._verify = verify
+        context = None
+        if self._scheme == "https":
+            from requests.certs import where  # type: ignore[import-untyped]
+
+            context = ssl.create_default_context()
+            if verify_ssl:
+                context.load_verify_locations(cafile=where(), capath=cert_dir)
+            else:
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
+        self._opener = _direct_opener(context)
 
     def request(
         self,
@@ -36,23 +51,16 @@ class _PinnedRequestsTransport(xmlrpc.client.Transport):
         request_body: SizedBuffer,
         verbose: bool = False,
     ) -> tuple[Any, ...]:
-        import requests  # type: ignore[import-untyped]
-
         hostname, headers, _ = self.get_host_info(host)
-        with requests.post(
+        request = Request(
             f"{self._scheme}://{hostname}{handler}",
-            data=request_body,
+            data=bytes(request_body),
             headers={"Content-Type": "text/xml", **dict(headers)},
-            timeout=self._timeout,
-            verify=self._verify,
-            allow_redirects=False,
-        ) as response:
-            if response.status_code != 200:
-                raise ConnectionError(
-                    f"PyONE XML-RPC returned HTTP {response.status_code}.", transport="pyone"
-                )
+            method="POST",
+        )
+        with self._opener.open(request, timeout=self._timeout) as response:
             parser, unmarshaller = self.getparser()
-            parser.feed(response.content)
+            parser.feed(response.read())
             parser.close()
             return unmarshaller.close()
 
@@ -68,7 +76,7 @@ class PyoneTransport:
         timeout: float,
         verify_ssl: bool,
         cert_dir: str | None = None,
-        follow_redirects: bool = True,
+        _direct: bool = False,
     ) -> None:
         try:
             import pyone
@@ -82,10 +90,8 @@ class PyoneTransport:
         if cert_dir and "cert_dir" in parameters:
             kwargs["cert_dir"] = cert_dir
         self._client = pyone.OneServer(endpoint, **kwargs)
-        if not follow_redirects:
-            scheme = "https" if endpoint.startswith("https://") else "http"
-            verify = (cert_dir or True) if verify_ssl else False
-            transport = _PinnedRequestsTransport(scheme, timeout, verify)
+        if _direct:
+            transport = _DirectXmlRpcTransport(endpoint, timeout, verify_ssl, cert_dir)
             xmlrpc.client.ServerProxy.__init__(self._client, endpoint, transport=transport)
 
     @property
@@ -119,8 +125,6 @@ class PyoneTransport:
             raise TlsError(str(exc), method=method, transport=self.name) from exc
         except builtins.TimeoutError as exc:
             raise TimeoutError(str(exc), method=method, transport=self.name) from exc
-        except ConnectionError:
-            raise
         except OSError as exc:
             raise ConnectionError(str(exc), method=method, transport=self.name) from exc
         except Exception as exc:  # pragma: no cover - depends on live backend

@@ -9,9 +9,10 @@
   replication index. Failed mutations surface an `ApiFault` instead of appearing
   to succeed.
 - Normalize empty image templates so raw XML-RPC image lists and lookups work.
-- Include the previously unpublished 7.4.1 image restore fix and regression tests.
-- Use the latest increment for `image restore` and reject explicit increment
-  selection before sending a request.
+- Record the previously unpublished 7.4.1 image restore wire findings.
+- Make `image restore` unavailable on the 7.0 and 7.4 profiles until OpenNebula
+  can guarantee the recovery point. The CLI and SDK reject the command before
+  contacting the server.
 
 ## 7.4.1 - Unreleased
 

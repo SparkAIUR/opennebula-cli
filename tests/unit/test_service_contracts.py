@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import pytest
@@ -149,17 +148,6 @@ def test_image_restore_rejects_invalid_datastore_without_contact(datastore: str)
     assert transport.calls == []
 
 
-def test_image_restore_preserves_a_valid_name_as_one_template_attribute() -> None:
-    transport = StubTransport({"one.image.restore": "42 51"})
-    name = "e2e restore = west"
-    run_official_command(transport, "image", "restore", ["7", "-d", "0", "--name", name])
-    [(method, (image_id, datastore_id, template))] = transport.calls
-    assert (method, image_id, datastore_id) == ("one.image.restore", 7, 0)
-    parsed = re.fullmatch(r'NAME\s*=\s*"([^"\n]*)"\s*', template)
-    assert parsed is not None
-    assert parsed.group(1) == name
-
-
 @pytest.mark.parametrize(
     "args,increment,disk_id",
     [
@@ -211,8 +199,17 @@ def test_restore_rejects_ambiguous_arguments_before_rpc(family: str, args: list[
 def test_image_restore_rejects_explicit_increment_selection(args: list[str]) -> None:
     transport = StubTransport({})
     service = ImageService(transport)
-    with pytest.raises(ApiError, match="uses the latest increment"):
+    with pytest.raises(ApiError, match="rejects explicit increment selection"):
         service.run_official("restore", ["18", "--datastore=2", *args])
+    assert transport.calls == []
+
+
+def test_image_restore_rejects_duplicate_disk_selector_spellings() -> None:
+    transport = StubTransport({})
+    with pytest.raises(ApiError, match="accepts only one --disk-id value"):
+        ImageService(transport).run_official(
+            "restore", ["18", "-d", "2", "--disk_id", "0", "--disk-id=1"]
+        )
     assert transport.calls == []
 
 

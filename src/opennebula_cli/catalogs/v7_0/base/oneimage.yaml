@@ -358,12 +358,12 @@ commands:
     - name: name
       type: str
     - name: disk-id
+      aliases: [--disk_id]
       type: int
     parity:
-      status: implemented
+      status: deferred
       source: official-cli
-      notes: Required datastore and restore options validated through local XML-RPC
-        fixtures for 7.4.0 and 7.4.1. Disposable live restore validation remains open.
+      notes: Unavailable on the 7.0 and 7.4 profiles until OpenNebula can guarantee the recovery point.
   show:
     aliases: []
     handler: rpc

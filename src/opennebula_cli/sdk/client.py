@@ -43,7 +43,9 @@ from opennebula_cli.transports.routing import RoutingTransport
 from opennebula_cli.transports.xmlrpc_raw import RawXmlRpcTransport
 
 
-def build_transport(config: ResolvedConfig, *, backend: str = "auto") -> OpenNebulaTransport:
+def build_transport(
+    config: ResolvedConfig, *, backend: str = "auto", _direct: bool = False
+) -> OpenNebulaTransport:
     """Construct the selected transport backend."""
 
     raw = RawXmlRpcTransport(
@@ -63,7 +65,7 @@ def build_transport(config: ResolvedConfig, *, backend: str = "auto") -> OpenNeb
             timeout=config.connection.timeout,
             verify_ssl=config.connection.verify_ssl,
             cert_dir=config.connection.cert_dir,
-            follow_redirects=config.connection.follow_redirects,
+            _direct=_direct,
         )
         if backend == "pyone":
             selected = pyone
@@ -122,7 +124,11 @@ class OneClient:
     def from_config(cls, config: ResolvedConfig, *, backend: str = "auto") -> OneClient:
         """Build a client from a fully resolved configuration object."""
 
-        transport = build_transport(config, backend=backend)
+        return cls._from_config(config, backend=backend, direct=False)
+
+    @classmethod
+    def _from_config(cls, config: ResolvedConfig, *, backend: str, direct: bool) -> OneClient:
+        transport = build_transport(config, backend=backend, _direct=direct)
         return cls(
             config=config,
             transport=transport,
@@ -136,7 +142,7 @@ class OneClient:
             user=UserService(transport),
             group=GroupService(transport),
             acl=AclService(transport),
-            flow=OneFlowService(config),
+            flow=OneFlowService(config, _direct=direct),
             gate=OneGateService(transport),
             marketapp=MarketappService(transport),
             db=DbService(),
@@ -155,11 +161,11 @@ class OneClient:
             acct=PlaceholderFamilyService("acct", transport),
             gather=PlaceholderFamilyService("gather", transport),
             raw=RawService(transport),
-            form=OneFormService(config),
-            provider=ProviderService(config),
-            provider_template=PreviewTemplateService(config, "provider-template"),
-            provision=ProvisionService(config),
-            provision_template=PreviewTemplateService(config, "provision-template"),
+            form=OneFormService(config, _direct=direct),
+            provider=ProviderService(config, _direct=direct),
+            provider_template=PreviewTemplateService(config, "provider-template", _direct=direct),
+            provision=ProvisionService(config, _direct=direct),
+            provision_template=PreviewTemplateService(config, "provision-template", _direct=direct),
         )
 
     @staticmethod
