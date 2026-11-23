@@ -415,7 +415,8 @@ OFFICIAL_COMMAND_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "resched": "Sets the rescheduling flag for the VM.",
         "resize": "Resizes the capacity of a Virtual Machine A template can be passed as a file "
         "with or the content via STDIN Bash symbols must be escaped on STDIN passing",
-        "restore": "Restore the Virtual Machine from the backup Image.",
+        "restore": "Restore a powered-off VM from a backup image. "
+        "Use --increment ID and --disk-id ID to select an increment and disk.",
         "resume": "Resumes the execution of a saved VM States: STOPPED, SUSPENDED, UNDEPLOYED, "
         "POWEROFF, UNKNOWN",
         "save": "Clones the VM's source Template, replacing the disks with live snapshots of the "

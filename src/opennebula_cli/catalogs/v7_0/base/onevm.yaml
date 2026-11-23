@@ -837,7 +837,13 @@ commands:
       type: str
     - name: imageid
       type: str
-    options: []
+    options:
+    - name: increment
+      type: int
+      default: -1
+    - name: disk-id
+      type: int
+      default: -1
     parity:
       status: implemented
       source: official-cli

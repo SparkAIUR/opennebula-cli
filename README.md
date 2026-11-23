@@ -34,9 +34,8 @@ uv run one --help
 uv run onevm --help
 ```
 
-The development version is `7.4.1`, reviewed against upstream `release-7.4.1`.
-See [the compatibility audit](docs/upstream-compatibility.mdx) for source revisions,
-local protocol coverage, and remaining live-validation gates.
+This checkout targets OpenNebula 7.4.2 EE. See the [compatibility audit](docs/upstream-compatibility.mdx)
+for upstream references and validation results.
 
 ## Authenticate safely
 
@@ -359,15 +358,15 @@ These scripts intentionally cover the repeatable host-preparation and read-only 
 Public package versions now mirror the OpenNebula compatibility target.
 
 - current release: `7.4.0`
-- development version: `7.4.1`
+- version in this checkout: `7.4.2`
 - compatibility targets: OpenNebula `7.4.x` and retained `7.0.x`
 - historical bootstrap release: `0.1.0`
 
 Release tags must always match `project.version` exactly:
 
 ```bash
-uv run python tools/check_release_version.py --tag v7.4.1
-git tag -a v7.4.1 -m "Release v7.4.1"
+uv run python tools/check_release_version.py --tag v7.4.2
+git tag -a v7.4.2 -m "Release v7.4.2"
 ```
 
 ## Docs
@@ -400,7 +399,7 @@ If you use [`just`](https://github.com/casey/just), an equivalent workflow is:
 ```bash
 just check
 just build
-just release-preflight v7.4.1
+just release-preflight v7.4.2
 ```
 
 ## License

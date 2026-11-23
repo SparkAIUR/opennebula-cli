@@ -29,6 +29,7 @@ class Image(BaseModel):
     def from_raw(cls, raw: object) -> Image:
         datastore = object_get(raw, "DATASTORE_ID")
         state, state_id = state_pair(raw)
+        template = normalize_value(object_get(raw, "TEMPLATE"))
         return cls(
             id=int(object_get(raw, "ID", 0)),
             name=str(object_get(raw, "NAME", "")),
@@ -39,7 +40,7 @@ class Image(BaseModel):
             running_vms_count=int_or_none(object_get(raw, "RUNNING_VMS")),
             source=str(object_get(raw, "SOURCE", "")) or None,
             path=str(object_get(raw, "PATH", "")) or None,
-            template=normalize_value(object_get(raw, "TEMPLATE", {})),
+            template={} if template in (None, "") else template,
         )
 
 

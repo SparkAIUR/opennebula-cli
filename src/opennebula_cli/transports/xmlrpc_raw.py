@@ -71,10 +71,11 @@ class RawXmlRpcTransport:
             response = target(self._session, *args)
             if (
                 isinstance(response, (list, tuple))
-                and len(response) == 3
+                and len(response) >= 3
                 and isinstance(response[0], bool)
             ):
-                success, payload, code = response
+                # OpenNebula can append the resource ID and replication index on failure.
+                success, payload, code = response[:3]
                 if not success:
                     raise ApiFault(
                         str(payload),

@@ -1,5 +1,38 @@
 # Upstream compatibility audit
 
+## OpenNebula 7.4.2 EE
+
+Reviewed on 2026-11-23 against the [7.4.2 EE release notes](https://docs.opennebula.io/7.4/software/release_information/release_notes/resolved_issues_742/),
+the [7.4 XML-RPC API reference](https://docs.opennebula.io/7.4/product/integration_references/system_interfaces/api/),
+and the official [7.4.2 Ruby client](https://rubygems.org/gems/opennebula/versions/7.4.2).
+The public `OpenNebula/one` repository did not expose a `release-7.4.2` tag at
+review time. The published Ruby gem matched its registry SHA-256
+`4f955c5d96776dbdcca19c0a1a1f824dea44946ca68dc2b2d797fe25f7695b93`.
+PyPI still listed `pyone` 7.3.80 as the latest published version.
+
+The Ruby client agrees with the public 7.4.1 source on VM restore arguments:
+VM ID, backup image ID, increment ID, and disk ID. The CLI now sends all four.
+Use `one vm restore 7 18 --increment 3 --disk-id 0` to select a disk and backup
+increment. The default is the latest increment and all disks. The raw transport
+also handles XML-RPC replies that append resource and replication metadata to
+the status, value, and error code. An error still stops the operation.
+
+Port mirroring is a new 7.4.2 EE API surface and remains outside the typed
+CLI and SDK command set. This release checks compatibility for the existing
+command surface. The local regression suite exercises both the short and extended
+XML-RPC error envelopes and retains the 7.0.2 protocol fixture.
+
+Authenticated production read-only validation passed on 2026-11-23 against
+OpenNebula 7.4.2 with PyONE and raw XML-RPC forced separately. Both selected
+the 7.4 profile. VM, host, image, template, virtual network, datastore, and
+cluster list/show/full checks passed. ACL and OneFlow lists also passed.
+The first raw image list failed on an empty image template. The corrected
+model treats it as an empty mapping, and the full read-only matrix passed on
+rerun. The server had no configured OneForm endpoint. Restore and VM-group
+mutation results are covered by local protocol fixtures.
+
+## OpenNebula 7.4.1
+
 Reviewed on 2026-11-11. The development package version is `7.4.1`; this audit
 does not publish a package or establish live 7.4.1 acceptance.
 

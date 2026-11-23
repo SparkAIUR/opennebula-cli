@@ -48,8 +48,8 @@ def _check_family(
     return result
 
 
-def validate(context: str) -> dict[str, object]:
-    config = _config(context)
+def validate(context: str, *, expect_version: str | None = None) -> dict[str, object]:
+    config = _config(context).model_copy(update={"mutation_policy": "deny"})
     summary: dict[str, object] = {
         "context": context,
         "mutation_policy": config.mutation_policy,
@@ -57,9 +57,11 @@ def validate(context: str) -> dict[str, object]:
     }
     backends = summary["backends"]
     assert isinstance(backends, dict)
-    for backend in ("auto", "raw"):
+    for backend in ("pyone", "raw"):
         client = OneClient.from_config(config, backend=backend)
         info = client.server_info()
+        if expect_version is not None and info.version != expect_version:
+            raise ValueError(f"{backend} returned an unexpected OpenNebula server version.")
         checks: dict[str, object] = {
             "server_version": info.version,
             "profile": info.profile,
@@ -119,8 +121,13 @@ def validate(context: str) -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--context", required=True)
+    parser.add_argument("--expect-version", help="Require this authenticated server version.")
     args = parser.parse_args()
-    print(json.dumps(validate(args.context), indent=2, sort_keys=True))
+    print(
+        json.dumps(
+            validate(args.context, expect_version=args.expect_version), indent=2, sort_keys=True
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ uv run mypy src
 uv run pytest
 uv run python tools/check_catalog_schema.py
 uv run python tools/check_command_coverage.py
-uv run python tools/check_release_version.py --tag v7.4.1
+uv run python tools/check_release_version.py --tag v7.4.2
 uv build
 ```
 
@@ -31,8 +31,8 @@ just snapshot
 - contract and golden tests for imported private live observations
 - E2E tests for live OpenNebula validation when environment variables are present
 
-The [7.4.1 upstream audit](upstream-compatibility) records the tagged source
-comparison and the local XML-RPC protocol matrix. Run it separately with:
+The [upstream compatibility audit](upstream-compatibility) records the upstream
+references and local XML-RPC protocol matrix for 7.4.0 through 7.4.2. Run the matrix with:
 
 ```bash
 uv run pytest tests/integration/test_local_741_contract.py
@@ -115,5 +115,8 @@ No production mutation was performed for 7.4. OneForm was not configured in DR. 
 Run the sanitized named-context validator with:
 
 ```bash
-uv run python tools/validate_readonly_context.py --context <name>
+uv run python tools/validate_readonly_context.py --context <name> --expect-version 7.4.2
 ```
+
+The validator forces each XML-RPC backend in turn, denies mutations, and checks
+the authenticated server version before listing resources on that backend.

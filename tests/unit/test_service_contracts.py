@@ -158,6 +158,23 @@ def test_image_restore_quotes_template_values() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "args,increment,disk_id",
+    [
+        ([], -1, -1),
+        (["--increment", "3", "--disk-id", "0"], 3, 0),
+        (["--increment", "-1", "--disk-id", "-1"], -1, -1),
+    ],
+)
+def test_vm_restore_sends_increment_and_disk_id(
+    args: list[str], increment: int, disk_id: int
+) -> None:
+    transport = StubTransport({"one.vm.restore": 7})
+    result = run_official_command(transport, "vm", "restore", ["7", "18", *args])
+    assert result == Ack(resource="vm", id=7, action="restore")
+    assert transport.calls == [("one.vm.restore", (7, 18, increment, disk_id))]
+
+
 def test_vm_disk_attach_builds_single_disk_template() -> None:
     transport = StubTransport({"one.vm.attach": True})
     service = VmService(transport)

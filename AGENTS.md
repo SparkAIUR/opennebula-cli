@@ -6,7 +6,7 @@
 - PyPI package: `opennebula-cli`
 - Import package: `opennebula_cli`
 - Current public release: `7.4.0`
-- Development version: `7.4.1`, reviewed against upstream `release-7.4.1`
+- Version in this checkout: `7.4.2`, targeting OpenNebula 7.4.2 EE
 - Compatibility targets: OpenNebula `7.4.x` and retained `7.0.x`
 
 ## Mission
@@ -173,7 +173,7 @@ uv run one --help
 uv run pytest
 uv run python tools/check_catalog_schema.py
 uv run python tools/check_command_coverage.py
-uv run python tools/check_release_version.py --tag v7.4.1
+uv run python tools/check_release_version.py --tag v7.4.2
 uv build
 ```
 

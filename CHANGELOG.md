@@ -1,5 +1,16 @@
 # Changelog
 
+## 7.4.2
+
+- Target OpenNebula 7.4.2 EE with the 7.4 profile and retain 7.0.x compatibility.
+- Fix `vm restore` to send the disk selector with the backup increment. Use
+  `--disk-id ID` to restore one disk. Both selectors default to `-1`.
+- Fix raw XML-RPC error handling when OpenNebula includes a resource ID and
+  replication index. Failed mutations surface an `ApiFault` instead of appearing
+  to succeed.
+- Normalize empty image templates so raw XML-RPC image lists and lookups work.
+- Include the previously unpublished 7.4.1 image restore fix and regression tests.
+
 ## 7.4.1 - Unreleased
 
 - Reviewed upstream `release-7.4.1` at `108d8922c2073b0950281bc3f8ed86782e527fff`.

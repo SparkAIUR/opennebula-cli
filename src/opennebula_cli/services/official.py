@@ -81,7 +81,10 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
                 options[normalized] = value
             elif normalized in {"no_nic", "no_ip"}:
                 flags.add(normalized)
-            elif index + 1 < len(argv) and not argv[index + 1].startswith("-"):
+            elif index + 1 < len(argv) and (
+                not argv[index + 1].startswith("-")
+                or (normalized in {"increment", "disk_id"} and argv[index + 1] == "-1")
+            ):
                 options[normalized] = argv[index + 1]
                 index += 1
             else:
@@ -484,8 +487,11 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
     if verb == "restore":
         positionals = require_positionals(parsed, 2, "restore <vmid> <imageid>")
         vm_id = int(positionals[0])
-        increment = int(parsed.options["increment"]) if "increment" in parsed.options else -1
-        transport.call(f"{prefix}.restore", vm_id, int(positionals[1]), increment)
+        if parsed.flags & {"increment", "disk_id"} or len(positionals) != 2:
+            raise ApiError("Usage: vm restore <vmid> <imageid> [--increment ID] [--disk-id ID]")
+        increment = int(parsed.options.get("increment", "-1"))
+        disk_id = int(parsed.options.get("disk_id", "-1"))
+        transport.call(f"{prefix}.restore", vm_id, int(positionals[1]), increment, disk_id)
         return _ack("vm", vm_id, verb)
     if verb == "disk-resize":
         positionals = require_positionals(parsed, 3, "disk-resize <vmid> <diskid> <size>")
