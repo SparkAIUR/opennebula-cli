@@ -3,8 +3,9 @@
 ## 7.4.2
 
 - Target OpenNebula 7.4.2 EE with the 7.4 profile and retain 7.0.x compatibility.
-- Fix whole-VM restore to send the upstream all-disks value with the backup
-  increment. Individual disk selection is unavailable on the 7.0 and 7.4 profiles.
+- Fix whole-VM restore to send the upstream defaults for the recovery point
+  and all backed-up disks. Explicit increment and disk selection are unavailable
+  on the 7.0 and 7.4 profiles.
 - Fix raw XML-RPC error handling when OpenNebula includes a resource ID and
   replication index. Failed mutations surface an `ApiFault` instead of appearing
   to succeed.

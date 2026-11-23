@@ -103,7 +103,13 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
 
 
 def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
+    value_options: dict[str, str] = {}
     switches: set[str] = set()
+    vm_selectors = {
+        "--increment": "explicit increment selection",
+        "--disk-id": "individual disk selection",
+        "--disk_id": "individual disk selection",
+    }
     if family == "image":
         value_options = {
             "--datastore": "datastore",
@@ -113,8 +119,6 @@ def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
             "--disk_id": "disk_id",
         }
         switches = {"--no-nic", "--no-ip", "--no_nic", "--no_ip"}
-    else:
-        value_options = {"--increment": "increment"}
 
     parsed = ParsedArgs([], {}, set())
     tokens = iter(argv)
@@ -128,10 +132,9 @@ def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
         )
         if family == "image" and option == "--increment":
             raise ApiError("image restore rejects explicit increment selection (--increment).")
-        if family == "vm" and option in {"--disk-id", "--disk_id"}:
+        if family == "vm" and (selector := vm_selectors.get(option)) is not None:
             raise UnsupportedCapabilityError(
-                "VM restore does not support individual disk selection "
-                "on the 7.0 and 7.4 profiles.",
+                f"VM restore does not support {selector} on the 7.0 and 7.4 profiles.",
                 method="one.vm.restore",
             )
         if option in switches:
@@ -159,14 +162,14 @@ def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
     return parsed
 
 
-def _restore_id(value: str, label: str, *, minimum: int = 0) -> int:
+def _restore_id(value: str, label: str) -> int:
     maximum = 2**31 - 1
-    message = f"Restore {label} must be an integer from {minimum} to {maximum}."
+    message = f"Restore {label} must be an integer from 0 to {maximum}."
     try:
         identifier = int(value)
     except ValueError as exc:
         raise ApiError(message) from exc
-    if not minimum <= identifier <= maximum or not re.fullmatch(r"[+-]?[0-9]+", value):
+    if not 0 <= identifier <= maximum or not re.fullmatch(r"[+-]?[0-9]+", value):
         raise ApiError(message)
     return identifier
 
@@ -568,8 +571,7 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
     if verb == "restore":
         vm_id = _restore_id(parsed.positionals[0], "VM ID")
         image_id = _restore_id(parsed.positionals[1], "image ID")
-        increment = _restore_id(parsed.options.get("increment", "-1"), "increment", minimum=-1)
-        transport.call(f"{prefix}.restore", vm_id, image_id, increment, -1)
+        transport.call(f"{prefix}.restore", vm_id, image_id, -1, -1)
         return _ack("vm", vm_id, verb)
     if verb == "disk-resize":
         positionals = require_positionals(parsed, 3, "disk-resize <vmid> <diskid> <size>")

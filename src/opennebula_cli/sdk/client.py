@@ -162,10 +162,10 @@ class OneClient:
             gather=PlaceholderFamilyService("gather", transport),
             raw=RawService(transport),
             form=OneFormService(config, _direct=direct),
-            provider=ProviderService(config, _direct=direct),
-            provider_template=PreviewTemplateService(config, "provider-template", _direct=direct),
-            provision=ProvisionService(config, _direct=direct),
-            provision_template=PreviewTemplateService(config, "provision-template", _direct=direct),
+            provider=ProviderService(config),
+            provider_template=PreviewTemplateService(config, "provider-template"),
+            provision=ProvisionService(config),
+            provision_template=PreviewTemplateService(config, "provision-template"),
         )
 
     @staticmethod

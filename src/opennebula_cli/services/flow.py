@@ -220,7 +220,7 @@ class OneFlowService:
         return b64encode(raw).decode("ascii")
 
     def _ssl_context(self, endpoint: str) -> ssl.SSLContext | None:
-        if not endpoint.startswith("https://"):
+        if urlparse(endpoint).scheme != "https":
             return None
         context = ssl.create_default_context()
         if self._config.connection.cert_dir:

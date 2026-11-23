@@ -38,11 +38,13 @@ references and local XML-RPC protocol matrix for 7.4.0 through 7.4.2. Run the ma
 uv run pytest tests/integration/test_local_741_contract.py
 ```
 
-The local matrix covers version negotiation, VM and image reads, VM restore
-arguments and both fault formats, and duplicate VM-group membership faults.
-It checks that image restore and explicit VM disk selectors stop before contact,
-that a literal XML-RPC image restore reports authorization faults, and that raw
-mutations submit once when the connection drops.
+The local matrix covers version negotiation, VM and image reads, whole-VM
+restore with the default sentinels, both VM restore fault formats, and duplicate
+VM-group membership faults. It checks that image restore and explicit VM restore
+selectors stop before contact, that a literal XML-RPC image restore reports
+authorization faults, and that raw mutations submit once when the connection drops.
+The 7.0.2 fixture also checks CLI version negotiation followed by one whole-VM
+restore request.
 
 ## Read-only live capture
 

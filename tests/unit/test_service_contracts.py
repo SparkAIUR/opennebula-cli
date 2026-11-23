@@ -140,14 +140,11 @@ def test_vm_poweroff_does_not_replay_after_api_error() -> None:
     assert transport.calls == [("one.vm.action", ("poweroff", 9))]
 
 
-@pytest.mark.parametrize("args,increment", [([], -1), (["--increment", "3"], 3)])
-def test_whole_vm_restore_sends_increment_and_all_disks_sentinel(
-    args: list[str], increment: int
-) -> None:
+def test_whole_vm_restore_sends_default_increment_and_all_disks_sentinels() -> None:
     transport = StubTransport({"one.vm.restore": 7})
-    result = run_official_command(transport, "vm", "restore", ["7", "18", *args])
+    result = run_official_command(transport, "vm", "restore", ["7", "18"])
     assert result == Ack(resource="vm", id=7, action="restore")
-    assert transport.calls == [("one.vm.restore", (7, 18, increment, -1))]
+    assert transport.calls == [("one.vm.restore", (7, 18, -1, -1))]
 
 
 @pytest.mark.parametrize(
@@ -155,8 +152,6 @@ def test_whole_vm_restore_sends_increment_and_all_disks_sentinel(
     [
         ("vm", ["--disk-idx", "0"], "Unknown vm restore option"),
         ("vm", ["19"], "Usage: vm restore"),
-        ("vm", ["--increment"], "requires a value"),
-        ("vm", ["--increment=-2"], "Restore increment must be an integer"),
         ("image", ["--disk-id"], "requires a value"),
         ("image", ["--name", "--no-ip"], "requires a value"),
         ("image", ["--no-nic=false"], "does not take a value"),

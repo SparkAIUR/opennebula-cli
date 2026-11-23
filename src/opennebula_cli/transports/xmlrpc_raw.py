@@ -7,6 +7,7 @@ import re
 import ssl
 import xmlrpc.client
 from typing import Any
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from opennebula_cli.sdk.exceptions import (
@@ -42,7 +43,7 @@ class RawXmlRpcTransport:
         cert_dir: str | None = None,
     ) -> None:
         self._session = session
-        if endpoint.startswith("https://"):
+        if urlsplit(endpoint).scheme == "https":
             context = ssl.create_default_context()
             if cert_dir:
                 context.load_verify_locations(capath=cert_dir)

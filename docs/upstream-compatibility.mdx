@@ -11,12 +11,12 @@ review time. The published Ruby gem matched its registry SHA-256
 PyPI still listed `pyone` 7.3.80 as the latest published version.
 
 The Ruby client agrees with the public 7.4.1 source on the four VM restore
-arguments. Whole-VM restore sends the VM ID, backup image ID, increment ID,
-and `-1` for all backed-up disks. `--increment ID` selects a backup increment.
-The default is the latest increment. The CLI and SDK reject explicit disk
-selectors before contacting the server because the Ceph driver can report
-success when the selected disk is absent from the backup.
-[OpenNebula XML-RPC API](https://docs.opennebula.io/7.4/product/integration_references/system_interfaces/api/#onevmrestore) · [Ceph restore driver](https://github.com/OpenNebula/one/blob/release-7.0.2/src/tm_mad/ceph/restore)
+arguments. Whole-VM restore sends the VM ID, backup image ID, and `-1` for both
+the upstream default recovery point and all backed-up disks. The CLI and SDK
+reject explicit increment and disk selectors before contacting the server.
+The upstream admission check can accept an expired increment, and the Ceph
+driver can report success when the selected disk is absent from the backup.
+[OpenNebula XML-RPC API](https://docs.opennebula.io/7.4/product/integration_references/system_interfaces/api/#onevmrestore) · [Upstream restore admission](https://github.com/OpenNebula/one/blob/release-7.4.1/src/rm/api/VirtualMachineAPI.cc) · [Ceph restore driver](https://github.com/OpenNebula/one/blob/release-7.0.2/src/tm_mad/ceph/restore)
 
 The raw transport handles XML-RPC faults that append resource and replication
 metadata to the status, value, and error code.
@@ -47,17 +47,26 @@ OpenNebula 7.4.2 HTTP context. Forced PyONE and raw XML-RPC passed the seven
 resource-family checks, ACL, and OneFlow. OneForm was unconfigured and
 mutations were denied.
 
-The final release candidate is pending its own production readback. Direct
-routing, redirect rejection, and HTTPS certificate verification are covered
-by loopback fixtures. Mutation evidence is local, and disposable live
-mutation validation remains a separate gate.
+The release owner also verified commit
+`bb27bf1c8fdde86ea27e5121e64285a07c13b225` against the configured production HTTP
+endpoint. Both forced backends passed read-only validation with mutations denied.
+
+The final release candidate is pending its own production readback. Loopback
+fixtures cover direct routing, redirect rejection, and HTTPS certificate
+verification, including mixed-case URL schemes.
+
+### Disposable 7.4.2 EE mutation validation
+
+Before enabling changed mutations, validate whole-VM restore and duplicate
+VM-group membership against disposable `e2e-*` resources on 7.4.2 EE. Current
+mutation evidence comes from local fixtures. Image restore remains unavailable.
 
 ## OpenNebula 7.4.1
 
 Reviewed on 2026-11-11. The development package version is `7.4.1`; this audit
 does not publish a package or establish live 7.4.1 acceptance.
 
-## Source revisions
+### Source revisions
 
 | Reference | Commit | Use |
 | --- | --- | --- |
@@ -76,7 +85,7 @@ git diff release-7.4.0 release-7.4.1 -- src/rm/xml-rpc src/rm/api src/oca/python
 
 Run those commands inside an upstream `OpenNebula/one` checkout.
 
-## Interface findings
+### Interface findings
 
 | Upstream change | CLI treatment |
 | --- | --- |
@@ -101,14 +110,14 @@ PyPI still lists PyONE `7.3.80` as the latest published version at this audit.
 The existing `>=7.3.80,<7.5` requirement is retained, with both forced backends
 and automatic routing exercised locally.
 
-## Historical 7.4.1 restore contract
+### Historical 7.4.1 restore contract
 
 The 7.4.1 development build sent a numeric datastore ID and an options
 template in `one.image.restore(session, image_id, datastore_id, options)`.
 The template carried `NO_NIC`, `NO_IP`, `NAME`, `INCREMENT_ID`, and `DISK_ID`.
 This was local wire evidence. The 7.4.2 command is unavailable as described above.
 
-## Validation and remaining gates
+### Historical validation and remaining gates
 
 The baseline local suite passed with 187 tests and 29 environment-dependent
 skips. Before the fix, the new protocol matrix produced 18 failures and 18
@@ -126,6 +135,5 @@ they do not run the OpenNebula authorization engine or lifecycle manager.
 Historical DR 7.4.0 read-only evidence remains recorded in `testing.mdx` and
 the changelog. No live 7.4.1 server was accessed in this update.
 
-Before enabling changed mutations, validate backup restore and duplicate
-VM-group membership against disposable `e2e-*` resources on 7.4.1. The existing
-7.4 mutation and configured-OneForm live-validation gates remain open.
+The 7.4.1 audit left disposable validation of backup restore and duplicate
+VM-group membership open, along with configured-OneForm live validation.

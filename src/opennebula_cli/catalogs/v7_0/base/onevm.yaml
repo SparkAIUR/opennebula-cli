@@ -837,14 +837,11 @@ commands:
       type: str
     - name: imageid
       type: str
-    options:
-    - name: increment
-      type: int
-      default: -1
+    options: []
     parity:
       status: implemented
       source: official-cli
-      notes: Whole-VM restore sends the all-disks sentinel. Individual disk selection is unavailable.
+      notes: Whole-VM restore uses the default increment and all backed-up disks.
   resume:
     aliases: []
     handler: rpc

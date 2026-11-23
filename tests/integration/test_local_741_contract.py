@@ -250,7 +250,7 @@ def test_whole_vm_restore_sends_all_disks_and_reports_faults_without_replay(
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     vm_id: int,
 ) -> None:
-    args = [str(vm_id), "18", "--increment", "3"]
+    args = [str(vm_id), "18"]
     if vm_id == 7:
         assert client.vm.run_official("restore", args) == Ack(
             resource="vm", id=vm_id, action="restore"
@@ -260,16 +260,26 @@ def test_whole_vm_restore_sends_all_disks_and_reports_faults_without_replay(
             client.vm.run_official("restore", args)
         assert failure.value.fault_code == 0x0800
         assert failure.value.method == "one.vm.restore"
-    assert endpoint[2] == [("one.vm.restore", "oneadmin:test-only", vm_id, 18, 3, -1)]
+    assert endpoint[2] == [("one.vm.restore", "oneadmin:test-only", vm_id, 18, -1, -1)]
 
 
-@pytest.mark.parametrize("selector", [["--disk-id", "0"], ["--disk_id=1"], ["--disk-id=-1"]])
-def test_sdk_vm_restore_refuses_disk_selectors_before_any_rpc(
+@pytest.mark.parametrize(
+    "selector,error",
+    [
+        (["--disk-id", "0"], "individual disk selection"),
+        (["--disk_id=1"], "individual disk selection"),
+        (["--disk-id=-1"], "individual disk selection"),
+        (["--increment", "3"], "explicit increment selection"),
+        (["--increment=-1"], "explicit increment selection"),
+    ],
+)
+def test_sdk_vm_restore_refuses_selectors_before_any_rpc(
     rpc_capture_client: OneClient,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     selector: list[str],
+    error: str,
 ) -> None:
-    with pytest.raises(UnsupportedCapabilityError, match="individual disk selection"):
+    with pytest.raises(UnsupportedCapabilityError, match=error):
         rpc_capture_client.vm.run_official("restore", ["7", "18", *selector])
     assert endpoint[2] == []
 
@@ -317,6 +327,8 @@ def test_existing_vmgroup_membership_failure_is_reported_without_replay(
         ("image", ["7", "--increment=99"], "rejects explicit increment selection"),
         ("vm", ["7", "18", "--disk-id", "0"], "individual disk selection"),
         ("vm", ["--disk_id=0", "7", "18"], "individual disk selection"),
+        ("vm", ["7", "18", "--increment=3"], "explicit increment selection"),
+        ("vm", ["--increment", "-1", "7", "18"], "explicit increment selection"),
     ],
 )
 def test_cli_restore_refusals_before_any_rpc(
@@ -496,7 +508,7 @@ def test_validator_preserves_additive_trust_and_rejects_untrusted_https(
             tls.load_cert_chain(cert, key)
             server.socket = tls.wrap_socket(server.socket, server_side=True)
             host, port = server.server_address
-            url = f"https://{host}:{port}"
+            url = f"HtTpS://{host}:{port}"
             auth_file.write_text(
                 f"""current_context: named
 contexts:
@@ -521,6 +533,9 @@ contexts:
                 if cert != untrusted_cert:
                     info = pyone.server_info()
                     assert (info.version, info.transport) == ("7.4.2", "pyone")
+                    if cert == extra_cert:
+                        info = _validation_client(config, "raw").server_info()
+                        assert (info.version, info.transport) == ("7.4.2", "raw")
                 else:
                     raw = _validation_client(config, "raw")
                     with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):

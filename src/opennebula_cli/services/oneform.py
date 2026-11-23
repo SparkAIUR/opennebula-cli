@@ -155,8 +155,8 @@ class ProvisionService(_OneFormBase):
 class PreviewTemplateService(_OneFormBase):
     """Guard the two 7.4 wrappers whose stock server routes are absent."""
 
-    def __init__(self, config: ResolvedConfig, family: str, *, _direct: bool = False) -> None:
-        super().__init__(config, _direct=_direct)
+    def __init__(self, config: ResolvedConfig, family: str) -> None:
+        super().__init__(config)
         self._family = family
         self._route = (
             "provider-templates" if family == "provider-template" else "provision-templates"
