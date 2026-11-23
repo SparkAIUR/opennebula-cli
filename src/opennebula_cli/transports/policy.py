@@ -25,7 +25,7 @@ class PolicyTransport:
 
     @property
     def last_backend(self) -> str | None:
-        return getattr(self._transport, "last_backend", None)
+        return getattr(self._transport, "last_backend", self._transport.name)
 
     def supports(self, method: str) -> bool:
         return self._transport.supports(method)

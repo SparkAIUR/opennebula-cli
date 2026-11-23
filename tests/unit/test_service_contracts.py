@@ -175,6 +175,33 @@ def test_vm_restore_sends_increment_and_disk_id(
     assert transport.calls == [("one.vm.restore", (7, 18, increment, disk_id))]
 
 
+@pytest.mark.parametrize(
+    "family,args",
+    [
+        ("vm", ["7", "18", "--disk-idx", "0"]),
+        ("vm", ["7", "18", "19"]),
+        ("vm", ["7", "18", "--increment"]),
+        ("vm", ["7", "18", "--increment=-2"]),
+        ("vm", ["7", "18", "--disk-id", "2147483648"]),
+        ("vm", ["7", "18", "--disk-id", "0", "--disk-id=-1"]),
+        ("image", ["18", "-d", "2", "--disk-id"]),
+        ("image", ["18", "-d", "2", "--disk-id=-1"]),
+        ("image", ["18", "-d", "2", "--increment=abc"]),
+        ("image", ["18", "-d", "2", "--increment"]),
+        ("image", ["18", "-d", "2", "--name", "--no-ip"]),
+        ("image", ["18", "-d", "2", "--no-nic=false"]),
+        ("image", ["18", "-d", "2", "--no-ip", "false"]),
+        ("image", ["18", "-d", "2", "--datastore=3"]),
+        ("image", ["18", "19", "-d", "2"]),
+    ],
+)
+def test_restore_rejects_ambiguous_arguments_before_rpc(family: str, args: list[str]) -> None:
+    transport = StubTransport({})
+    with pytest.raises(ApiError):
+        run_official_command(transport, family, "restore", args)
+    assert transport.calls == []
+
+
 def test_vm_disk_attach_builds_single_disk_template() -> None:
     transport = StubTransport({"one.vm.attach": True})
     service = VmService(transport)

@@ -5,28 +5,30 @@ from __future__ import annotations
 import argparse
 import json
 
-from opennebula_cli.config.loader import resolve_runtime_config
+from opennebula_cli.config.merge import merge_runtime_config
 from opennebula_cli.config.models import ResolvedConfig
 from opennebula_cli.sdk.client import OneClient
 
 
 def _config(context: str) -> ResolvedConfig:
-    return resolve_runtime_config(
+    return merge_runtime_config(
         profile_name=None,
+        profile=None,
         context_name=context,
         require_context=context,
-        endpoint=None,
-        auth=None,
-        user=None,
-        password=None,
-        output="json",
-        no_pager=True,
-        timeout=15.0,
-        no_verify=False,
-        cert_dir=None,
+        cli_endpoint=None,
+        cli_auth=None,
+        cli_user=None,
+        cli_password=None,
+        cli_output="json",
+        cli_no_pager=True,
+        cli_timeout=15.0,
+        cli_no_verify=False,
+        cli_cert_dir=None,
         verbose=0,
         debug=False,
-    )
+        allow_service_env_overrides=False,
+    ).model_copy(update={"mutation_policy": "deny"})
 
 
 def _check_family(
@@ -49,7 +51,7 @@ def _check_family(
 
 
 def validate(context: str, *, expect_version: str | None = None) -> dict[str, object]:
-    config = _config(context).model_copy(update={"mutation_policy": "deny"})
+    config = _config(context)
     summary: dict[str, object] = {
         "context": context,
         "mutation_policy": config.mutation_policy,

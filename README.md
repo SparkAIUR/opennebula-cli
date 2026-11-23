@@ -362,7 +362,9 @@ Public package versions now mirror the OpenNebula compatibility target.
 - compatibility targets: OpenNebula `7.4.x` and retained `7.0.x`
 - historical bootstrap release: `0.1.0`
 
-Release tags must always match `project.version` exactly:
+Release tags must match `project.version` exactly. After the release changes
+are integrated, check out the integrated commit and run the release preflight
+before tagging it.
 
 ```bash
 uv run python tools/check_release_version.py --tag v7.4.2

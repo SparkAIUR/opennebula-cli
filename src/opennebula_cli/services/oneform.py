@@ -31,10 +31,14 @@ class _OneFormBase:
         versioned = endpoint.rstrip("/")
         if not versioned.endswith("/api/v1"):
             versioned += "/api/v1"
+        username, password = config.auth.username, config.auth.secret
+        if config.allow_service_env_overrides:
+            username = os.getenv("ONEFORM_USER", username)
+            password = os.getenv("ONEFORM_PASSWORD", password)
         self._rest_transport = JsonRestTransport(
             base_url=versioned,
-            username=os.getenv("ONEFORM_USER", config.auth.username),
-            password=os.getenv("ONEFORM_PASSWORD", config.auth.secret),
+            username=username,
+            password=password,
             timeout=config.connection.timeout,
             verify_ssl=config.connection.verify_ssl,
             cert_dir=config.connection.cert_dir,

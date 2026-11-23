@@ -38,9 +38,11 @@ references and local XML-RPC protocol matrix for 7.4.0 through 7.4.2. Run the ma
 uv run pytest tests/integration/test_local_741_contract.py
 ```
 
-This matrix covers version negotiation, VM reads, backup restore arguments,
-authorization errors, and existing VM-group membership errors through PyONE,
-raw XML-RPC, and automatic routing. It is local fixture evidence.
+This matrix covers version negotiation, VM and image reads, image restore
+arguments and authorization faults, VM restore arguments and both three-field
+and five-field faults, and duplicate VM-group membership faults. It checks
+that each restore request is sent once through PyONE, raw XML-RPC, and automatic
+routing. It is local fixture evidence.
 
 ## Read-only live capture
 

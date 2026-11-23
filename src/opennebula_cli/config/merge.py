@@ -126,6 +126,7 @@ def merge_runtime_config(
     cli_cert_dir: str | None,
     verbose: int,
     debug: bool,
+    allow_service_env_overrides: bool = True,
 ) -> ResolvedConfig:
     """Merge CLI, profile, env, and defaults into a resolved config."""
 
@@ -193,8 +194,9 @@ def merge_runtime_config(
         env_auth=os.getenv("ONE_AUTH"),
         default_auth_path=default_auth_path(),
     )
-    if os.getenv("ONEFORM_URL"):
-        context_service_endpoints["oneform"] = str(os.environ["ONEFORM_URL"])
+    oneform_url = os.getenv("ONEFORM_URL") if allow_service_env_overrides else None
+    if oneform_url:
+        context_service_endpoints["oneform"] = oneform_url
     connection = ConnectionSettings(
         endpoint=str(endpoint),
         timeout=float(cast(float | str, timeout_value)),
@@ -220,6 +222,7 @@ def merge_runtime_config(
         mutation_policy=(
             "deny" if context_config.get("mutation_policy", "allow").lower() == "deny" else "allow"
         ),
+        allow_service_env_overrides=allow_service_env_overrides,
         connection=connection,
         auth=auth,
         output=output_settings,
