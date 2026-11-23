@@ -20,6 +20,8 @@ driver can report success when the selected disk is absent from the backup.
 
 The raw transport handles XML-RPC faults that append resource and replication
 metadata to the status, value, and error code.
+PyONE XML-RPC mutations use a direct connection to the configured origin and
+reject redirects.
 
 The CLI and SDK make `image restore` unavailable on the 7.0 and 7.4 profiles.
 An omitted increment can select increment zero, and a missing explicit increment
@@ -54,6 +56,8 @@ endpoint. Both forced backends passed read-only validation with mutations denied
 The final release candidate is pending its own production readback. Loopback
 fixtures cover direct routing, redirect rejection, and HTTPS certificate
 verification, including mixed-case URL schemes.
+The validator skips OneForm when no credentials are authorized for the endpoint.
+This release authorizes no OneForm credentials for validation.
 
 ### Disposable 7.4.2 EE mutation validation
 

@@ -14,9 +14,8 @@ from opennebula_cli.transports.rest import JsonRestTransport
 
 
 class _OneFormBase:
-    def __init__(self, config: ResolvedConfig, *, _direct: bool = False) -> None:
+    def __init__(self, config: ResolvedConfig) -> None:
         self._config = config
-        self._direct = _direct
         self._rest_transport: JsonRestTransport | None = None
 
     @property
@@ -32,18 +31,13 @@ class _OneFormBase:
         versioned = endpoint.rstrip("/")
         if not versioned.endswith("/api/v1"):
             versioned += "/api/v1"
-        username, password = config.auth.username, config.auth.secret
-        if config.allow_service_env_overrides:
-            username = os.getenv("ONEFORM_USER", username)
-            password = os.getenv("ONEFORM_PASSWORD", password)
         self._rest_transport = JsonRestTransport(
             base_url=versioned,
-            username=username,
-            password=password,
+            username=os.getenv("ONEFORM_USER", config.auth.username),
+            password=os.getenv("ONEFORM_PASSWORD", config.auth.secret),
             timeout=config.connection.timeout,
             verify_ssl=config.connection.verify_ssl,
             cert_dir=config.connection.cert_dir,
-            _direct=self._direct,
         )
         return self._rest_transport
 

@@ -161,7 +161,7 @@ class OneClient:
             acct=PlaceholderFamilyService("acct", transport),
             gather=PlaceholderFamilyService("gather", transport),
             raw=RawService(transport),
-            form=OneFormService(config, _direct=direct),
+            form=OneFormService(config),
             provider=ProviderService(config),
             provider_template=PreviewTemplateService(config, "provider-template"),
             provision=ProvisionService(config),

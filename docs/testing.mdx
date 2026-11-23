@@ -127,5 +127,8 @@ the authenticated server version before listing resources on that backend.
 Authenticated validation requests connect directly over the configured HTTP
 or HTTPS endpoint and reject redirects. HTTPS checks always verify the server
 certificate and add any configured CA directory to the default trust roots.
+The validator skips configured OneForm endpoints with the reason
+`credentials_not_authorized`. This release authorizes no OneForm service
+credentials for validation.
 See the [compatibility audit](upstream-compatibility) for commit-specific
 production evidence and the pending readback for the final release candidate.

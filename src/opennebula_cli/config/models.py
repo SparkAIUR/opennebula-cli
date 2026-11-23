@@ -71,7 +71,6 @@ class ResolvedConfig(BaseModel):
     context_name: str | None = None
     context_version: str | None = None
     mutation_policy: Literal["allow", "deny"] = "allow"
-    allow_service_env_overrides: bool = True
     connection: ConnectionSettings
     auth: ResolvedAuth
     output: OutputSettings = Field(default_factory=OutputSettings)

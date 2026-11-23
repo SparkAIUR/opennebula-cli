@@ -112,16 +112,10 @@ def validate(context: str, *, expect_version: str | None = None) -> dict[str, ob
     except Exception as exc:
         rest_checks["oneflow"] = {"list": "unavailable", "error_type": type(exc).__name__}
     if "oneform" in config.connection.service_endpoints:
-        try:
-            rest_checks["oneform"] = {
-                "count": len(raw_client.form.list()),
-                "list": "pass",
-            }
-        except Exception as exc:
-            rest_checks["oneform"] = {
-                "list": "unavailable",
-                "error_type": type(exc).__name__,
-            }
+        rest_checks["oneform"] = {
+            "list": "skipped",
+            "reason": "credentials_not_authorized",
+        }
     else:
         rest_checks["oneform"] = {"list": "not_configured"}
     summary["rest"] = rest_checks

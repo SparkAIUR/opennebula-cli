@@ -7,6 +7,7 @@ import inspect
 import re
 import ssl
 import xmlrpc.client
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -19,6 +20,7 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
+from opennebula_cli.transports.policy import is_read_only_method
 from opennebula_cli.transports.rest import _direct_opener
 
 if TYPE_CHECKING:
@@ -26,7 +28,9 @@ if TYPE_CHECKING:
 
 
 class _DirectXmlRpcTransport(xmlrpc.client.Transport):
-    def __init__(self, endpoint: str, timeout: float, cert_dir: str | None) -> None:
+    def __init__(
+        self, endpoint: str, timeout: float, verify_ssl: bool, cert_dir: str | None
+    ) -> None:
         super().__init__()
         self._scheme = urlsplit(endpoint).scheme
         self._timeout = timeout
@@ -35,7 +39,11 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
             from requests.certs import where  # type: ignore[import-untyped]
 
             context = ssl.create_default_context()
-            context.load_verify_locations(cafile=where(), capath=cert_dir)
+            if verify_ssl:
+                context.load_verify_locations(cafile=where(), capath=cert_dir)
+            else:
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
         self._opener = _direct_opener(context)
 
     def request(
@@ -83,12 +91,28 @@ class PyoneTransport:
             kwargs["https_verify"] = verify_ssl
         if cert_dir and "cert_dir" in parameters:
             kwargs["cert_dir"] = cert_dir
-        if _direct:
-            kwargs["protocol"] = "xmlrpc"
-        self._client = pyone.OneServer(endpoint, **kwargs)
-        if _direct:
-            transport = _DirectXmlRpcTransport(endpoint, timeout, cert_dir)
-            xmlrpc.client.ServerProxy.__init__(self._client, endpoint, transport=transport)
+        parsed = urlsplit(endpoint)
+        if parsed.scheme in {"http", "https"}:
+            endpoint = parsed.geturl()
+
+        def direct_client() -> Any:
+            client = pyone.OneServer(endpoint, protocol="xmlrpc", **kwargs)
+            transport = _DirectXmlRpcTransport(endpoint, timeout, _direct or verify_ssl, cert_dir)
+            xmlrpc.client.ServerProxy.__init__(client, endpoint, transport=transport)
+            return client
+
+        self._client = direct_client() if _direct else pyone.OneServer(endpoint, **kwargs)
+        self._mutation_client_factory = (
+            direct_client
+            if not _direct and isinstance(self._client, xmlrpc.client.ServerProxy)
+            else None
+        )
+
+    @cached_property
+    def _mutation_client(self) -> Any:
+        if self._mutation_client_factory is None:
+            return self._client
+        return self._mutation_client_factory()
 
     @property
     def name(self) -> str:
@@ -98,7 +122,7 @@ class PyoneTransport:
         """Check local binding availability without contacting OpenNebula."""
 
         try:
-            target = self._resolve_method(method)
+            target = self._resolve_method(self._client, method)
         except (AttributeError, TypeError):
             return False
         return callable(target)
@@ -107,7 +131,8 @@ class PyoneTransport:
         """Resolve and invoke a dotted PyONE method."""
 
         try:
-            target = self._resolve_method(method)
+            client = self._client if is_read_only_method(method) else self._mutation_client
+            target = self._resolve_method(client, method)
             return target(*args)
         except xmlrpc.client.Fault as exc:
             raise ApiFault(
@@ -151,8 +176,9 @@ class PyoneTransport:
                 raise AuthError(message, method=method, transport=self.name) from exc
             raise ApiError(message, method=method, transport=self.name) from exc
 
-    def _resolve_method(self, method: str) -> Any:
-        current: Any = self._client
+    @staticmethod
+    def _resolve_method(client: Any, method: str) -> Any:
+        current = client
         for part in method.split("."):
             if part == "one":
                 continue
