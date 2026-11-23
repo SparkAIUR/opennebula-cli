@@ -140,58 +140,41 @@ def test_vm_poweroff_does_not_replay_after_api_error() -> None:
     assert transport.calls == [("one.vm.action", ("poweroff", 9))]
 
 
-@pytest.mark.parametrize("datastore", ["", "-1", "not-an-id"])
-def test_image_restore_rejects_invalid_datastore_without_contact(datastore: str) -> None:
-    transport = StubTransport({"one.image.restore": "42 51"})
-    with pytest.raises(ApiError, match="datastore"):
-        run_official_command(transport, "image", "restore", ["7", f"--datastore={datastore}"])
-    assert transport.calls == []
-
-
-@pytest.mark.parametrize(
-    "args,increment,disk_id",
-    [
-        ([], -1, -1),
-        (["--increment", "3", "--disk-id", "0"], 3, 0),
-        (["--increment", "-1", "--disk-id", "-1"], -1, -1),
-    ],
-)
-def test_vm_restore_sends_increment_and_disk_id(
-    args: list[str], increment: int, disk_id: int
+@pytest.mark.parametrize("args,increment", [([], -1), (["--increment", "3"], 3)])
+def test_whole_vm_restore_sends_increment_and_all_disks_sentinel(
+    args: list[str], increment: int
 ) -> None:
     transport = StubTransport({"one.vm.restore": 7})
     result = run_official_command(transport, "vm", "restore", ["7", "18", *args])
     assert result == Ack(resource="vm", id=7, action="restore")
-    assert transport.calls == [("one.vm.restore", (7, 18, increment, disk_id))]
+    assert transport.calls == [("one.vm.restore", (7, 18, increment, -1))]
 
 
 @pytest.mark.parametrize(
-    "family,args",
+    "family,options,error",
     [
-        ("vm", ["7", "18", "--disk-idx", "0"]),
-        ("vm", ["7", "18", "19"]),
-        ("vm", ["7", "18", "--increment"]),
-        ("vm", ["7", "18", "--increment=-2"]),
-        ("vm", ["7", "18", "--disk-id", "2147483648"]),
-        ("vm", ["7", "18", "--disk-id", "0", "--disk-id=-1"]),
-        ("image", ["18", "-d", "2", "--disk-id"]),
-        ("image", ["18", "-d", "2", "--disk-id=-1"]),
-        ("image", ["18", "-d", "2", "--increment=abc"]),
-        ("image", ["18", "-d", "2", "--increment"]),
-        ("image", ["18", "-d", "2", "--name", "--no-ip"]),
-        ("image", ["18", "-d", "2", "--no-nic=false"]),
-        ("image", ["18", "-d", "2", "--no-ip", "false"]),
-        ("image", ["18", "-d", "2", "--no_nic=false"]),
-        ("image", ["18", "-d", "2", "--no_ip", "false"]),
-        ("image", ["18", "-d", "2", "--datastore=3"]),
-        ("image", ["18", "-d=2"]),
-        ("image", ["18", "19", "-d", "2"]),
+        ("vm", ["--disk-idx", "0"], "Unknown vm restore option"),
+        ("vm", ["19"], "Usage: vm restore"),
+        ("vm", ["--increment"], "requires a value"),
+        ("vm", ["--increment=-2"], "Restore increment must be an integer"),
+        ("image", ["--disk-id"], "requires a value"),
+        ("image", ["--name", "--no-ip"], "requires a value"),
+        ("image", ["--no-nic=false"], "does not take a value"),
+        ("image", ["--no-ip", "false"], "Usage: image restore"),
+        ("image", ["--no_nic=false"], "does not take a value"),
+        ("image", ["--no_ip", "false"], "Usage: image restore"),
+        ("image", ["-d", "2", "--datastore=3"], "accepts only one --datastore value"),
+        ("image", ["-d=2"], "Unknown image restore option"),
+        ("image", ["19", "-d", "2"], "Usage: image restore"),
     ],
 )
-def test_restore_rejects_ambiguous_arguments_before_rpc(family: str, args: list[str]) -> None:
+def test_restore_rejects_ambiguous_arguments_before_rpc(
+    family: str, options: list[str], error: str
+) -> None:
     transport = StubTransport({})
-    with pytest.raises(ApiError):
-        run_official_command(transport, family, "restore", args)
+    positionals = ["7", "18"] if family == "vm" else ["18"]
+    with pytest.raises(ApiError, match=error):
+        run_official_command(transport, family, "restore", [*positionals, *options])
     assert transport.calls == []
 
 

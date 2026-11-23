@@ -102,16 +102,19 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
     return ParsedArgs(positionals=positionals, options=options, flags=flags)
 
 
-def _parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
-    value_options = {"--disk-id": "disk_id"}
+def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
     switches: set[str] = set()
     if family == "image":
-        value_options.update(
-            {"--datastore": "datastore", "-d": "datastore", "--name": "name", "--disk_id": "disk_id"}
-        )
+        value_options = {
+            "--datastore": "datastore",
+            "-d": "datastore",
+            "--name": "name",
+            "--disk-id": "disk_id",
+            "--disk_id": "disk_id",
+        }
         switches = {"--no-nic", "--no-ip", "--no_nic", "--no_ip"}
     else:
-        value_options["--increment"] = "increment"
+        value_options = {"--increment": "increment"}
 
     parsed = ParsedArgs([], {}, set())
     tokens = iter(argv)
@@ -125,6 +128,12 @@ def _parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
         )
         if family == "image" and option == "--increment":
             raise ApiError("image restore rejects explicit increment selection (--increment).")
+        if family == "vm" and option in {"--disk-id", "--disk_id"}:
+            raise UnsupportedCapabilityError(
+                "VM restore does not support individual disk selection "
+                "on the 7.0 and 7.4 profiles.",
+                method="one.vm.restore",
+            )
         if option in switches:
             if separator:
                 raise ApiError(f"{family} restore {option} does not take a value.")
@@ -143,8 +152,8 @@ def _parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
             raise ApiError(f"{family} restore {option} requires a value.")
         parsed.options[key] = value
 
-    if family == "image" and len(parsed.positionals) != 1:
-        raise ApiError("Usage: image restore <imageid> --datastore ID")
+    if family == "image" and len(parsed.positionals) > 1:
+        raise ApiError("Usage: image restore <imageid>")
     if family == "vm" and len(parsed.positionals) != 2:
         raise ApiError("Usage: vm restore <vmid> <imageid>")
     return parsed
@@ -163,14 +172,7 @@ def _restore_id(value: str, label: str, *, minimum: int = 0) -> int:
 
 
 def reject_image_restore(argv: list[str]) -> Never:
-    parsed = _parse_restore_args(argv, "image")
-    _restore_id(parsed.positionals[0], "image ID")
-    datastore = parsed.options.get("datastore")
-    if datastore is None:
-        raise ApiError("image restore requires --datastore <id> (or -d <id>).")
-    _restore_id(datastore, "datastore")
-    if (disk := parsed.options.get("disk_id")) is not None:
-        _restore_id(disk, "disk ID")
+    parse_restore_args(argv, "image")
     raise UnsupportedCapabilityError(
         "Image restore is unavailable for the 7.0 and 7.4 compatibility profiles "
         "because OpenNebula cannot guarantee the recovery point.",
@@ -452,7 +454,7 @@ def run_official_command(
     if (family, verb) == ("image", "restore"):
         reject_image_restore(argv)
     parsed = (
-        _parse_restore_args(argv, "vm")
+        parse_restore_args(argv, "vm")
         if (family, verb) == ("vm", "restore")
         else parse_official_args(argv)
     )
@@ -567,8 +569,7 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
         vm_id = _restore_id(parsed.positionals[0], "VM ID")
         image_id = _restore_id(parsed.positionals[1], "image ID")
         increment = _restore_id(parsed.options.get("increment", "-1"), "increment", minimum=-1)
-        disk_id = _restore_id(parsed.options.get("disk_id", "-1"), "disk ID", minimum=-1)
-        transport.call(f"{prefix}.restore", vm_id, image_id, increment, disk_id)
+        transport.call(f"{prefix}.restore", vm_id, image_id, increment, -1)
         return _ack("vm", vm_id, verb)
     if verb == "disk-resize":
         positionals = require_positionals(parsed, 3, "disk-resize <vmid> <diskid> <size>")

@@ -173,7 +173,9 @@ class OneFlowService:
                 response = opener.open(request, timeout=connection.timeout)
             else:
                 response = urlopen(
-                    request, timeout=connection.timeout, context=self._ssl_context(connection.endpoint)
+                    request,
+                    timeout=connection.timeout,
+                    context=self._ssl_context(connection.endpoint),
                 )
             with response:
                 data = bytes(response.read())

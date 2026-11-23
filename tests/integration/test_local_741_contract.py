@@ -196,6 +196,17 @@ def client(
     return OneClient.from_config(config, backend=request.param)
 
 
+@pytest.fixture
+def rpc_capture_client(client: OneClient) -> OneClient:
+    settings = client.config
+    connection = settings.connection.model_copy(
+        update={"endpoint": f"{settings.connection.endpoint}/disconnect"}
+    )
+    return OneClient.from_config(
+        settings.model_copy(update={"connection": connection}), backend=client.transport.name
+    )
+
+
 def test_patch_versions_negotiate_the_74_profile_and_read_vm(
     client: OneClient,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
@@ -218,26 +229,28 @@ def test_images_with_empty_templates_can_be_listed_and_shown(client: OneClient) 
 @pytest.mark.parametrize(
     "args",
     [
-        ["7", "--datastore", "2"],
-        ["7", "--datastore=2", "--no-ip", "--disk-id", "1"],
+        ["7"],
+        ["7", "--datastore=legacy-name", "--no-ip", "--disk-id", "1"],
         ["7", "-d", "2", "--no_ip", "--no_nic", "--disk_id=1"],
     ],
 )
 def test_image_restore_refuses_default_and_selected_disk_before_rpc(
-    client: OneClient, endpoint: tuple[str, str, list[tuple[object, ...]]], args: list[str]
+    rpc_capture_client: OneClient,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    args: list[str],
 ) -> None:
     with pytest.raises(UnsupportedCapabilityError, match="cannot guarantee the recovery point"):
-        client.image.run_official("restore", args)
+        rpc_capture_client.image.run_official("restore", args)
     assert endpoint[2] == []
 
 
 @pytest.mark.parametrize("vm_id", [7, 8, 9], ids=["success", "short-fault", "extended-fault"])
-def test_vm_restore_sends_disk_zero_and_reports_faults_without_replay(
+def test_whole_vm_restore_sends_all_disks_and_reports_faults_without_replay(
     client: OneClient,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     vm_id: int,
 ) -> None:
-    args = [str(vm_id), "18", "--increment", "3", "--disk-id", "0"]
+    args = [str(vm_id), "18", "--increment", "3"]
     if vm_id == 7:
         assert client.vm.run_official("restore", args) == Ack(
             resource="vm", id=vm_id, action="restore"
@@ -247,16 +260,26 @@ def test_vm_restore_sends_disk_zero_and_reports_faults_without_replay(
             client.vm.run_official("restore", args)
         assert failure.value.fault_code == 0x0800
         assert failure.value.method == "one.vm.restore"
-    assert endpoint[2] == [("one.vm.restore", "oneadmin:test-only", vm_id, 18, 3, 0)]
+    assert endpoint[2] == [("one.vm.restore", "oneadmin:test-only", vm_id, 18, 3, -1)]
 
 
-def test_restore_requires_a_datastore_before_mutation_contact(
-    client: OneClient,
+@pytest.mark.parametrize("selector", [["--disk-id", "0"], ["--disk_id=1"], ["--disk-id=-1"]])
+def test_sdk_vm_restore_refuses_disk_selectors_before_any_rpc(
+    rpc_capture_client: OneClient,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    selector: list[str],
+) -> None:
+    with pytest.raises(UnsupportedCapabilityError, match="individual disk selection"):
+        rpc_capture_client.vm.run_official("restore", ["7", "18", *selector])
+    assert endpoint[2] == []
+
+
+def test_sdk_image_restore_refuses_explicit_increment_before_any_rpc(
+    rpc_capture_client: OneClient,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
 ) -> None:
-    with pytest.raises(ApiError, match="datastore") as failure:
-        client.image.run_official("restore", ["7"])
-    assert type(failure.value) is ApiError
+    with pytest.raises(ApiError, match="rejects explicit increment selection"):
+        rpc_capture_client.image.run_official("restore", ["7", "--increment=99"])
     assert endpoint[2] == []
 
 
@@ -282,19 +305,26 @@ def test_existing_vmgroup_membership_failure_is_reported_without_replay(
 
 
 @pytest.mark.parametrize(
-    "options,error",
+    "family,args,error",
     [
-        ([], "cannot guarantee the recovery point"),
-        (["--disk-id", "1"], "cannot guarantee the recovery point"),
-        (["--no_ip", "--no_nic", "--disk_id=1"], "cannot guarantee the recovery point"),
-        (["--increment=99"], "rejects explicit increment selection"),
+        ("image", ["7"], "cannot guarantee the recovery point"),
+        ("image", ["7", "--disk-id", "1"], "cannot guarantee the recovery point"),
+        (
+            "image",
+            ["--no_ip", "--no_nic", "--disk_id=1", "7"],
+            "cannot guarantee the recovery point",
+        ),
+        ("image", ["7", "--increment=99"], "rejects explicit increment selection"),
+        ("vm", ["7", "18", "--disk-id", "0"], "individual disk selection"),
+        ("vm", ["--disk_id=0", "7", "18"], "individual disk selection"),
     ],
 )
-def test_image_restore_cli_refuses_before_any_rpc(
+def test_cli_restore_refusals_before_any_rpc(
     runner: CliRunner,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     ambient_profile: None,
-    options: list[str],
+    family: str,
+    args: list[str],
     error: str,
 ) -> None:
     url, _, calls = endpoint
@@ -307,12 +337,9 @@ def test_image_restore_cli_refuses_before_any_rpc(
             "literal:oneadmin:test-only",
             "--backend",
             "raw",
-            "image",
+            family,
             "restore",
-            *options,
-            "7",
-            "-d",
-            "2",
+            *args,
         ],
     )
     assert result.exit_code != 0
@@ -336,11 +363,11 @@ def test_raw_restore_is_submitted_once_after_response_connection_closes(
         if literal:
             client.raw.call("one.image.restore", [7, 2, ""])
         else:
-            client.vm.run_official("restore", ["7", "18", "--disk-id", "0"])
+            client.vm.run_official("restore", ["7", "18"])
     expected = (
         ("one.image.restore", "oneadmin:test-only", 7, 2, "")
         if literal
-        else ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, 0)
+        else ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
     )
     assert calls == [expected]
 
@@ -375,6 +402,7 @@ contexts:
     monkeypatch.setenv("ONEFORM_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("ONEFORM_USER", "ambient")
     monkeypatch.setenv("ONEFORM_PASSWORD", "unused")
+    monkeypatch.setenv("ONEAPI_PROTOCOL", "grpc")
     for name in ("http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.setenv(name, url)
     monkeypatch.setenv("no_proxy", "")
@@ -407,7 +435,7 @@ contexts:
     assert calls == []
 
 
-def test_validator_pyone_trusts_default_roots_and_additional_ca_directory(
+def test_validator_preserves_additive_trust_and_rejects_untrusted_https(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     openssl = shutil.which("openssl")
@@ -419,7 +447,12 @@ def test_validator_pyone_trusts_default_roots_and_additional_ca_directory(
     openssl_config.write_text("[req]\ndistinguished_name = dn\n[dn]\n", encoding="utf-8")
     default_cert = tmp_path / "default.pem"
     extra_cert = cert_dir / "extra.pem"
-    certs = [(default_cert, tmp_path / "default.key"), (extra_cert, tmp_path / "extra.key")]
+    untrusted_cert = tmp_path / "untrusted.pem"
+    certs = [
+        (default_cert, tmp_path / "default.key"),
+        (extra_cert, tmp_path / "extra.key"),
+        (untrusted_cert, tmp_path / "untrusted.key"),
+    ]
     for cert, key in certs:
         subprocess.run(
             [
@@ -449,8 +482,12 @@ def test_validator_pyone_trusts_default_roots_and_additional_ca_directory(
         )
     subprocess.run([openssl, "rehash", str(cert_dir)], check=True, capture_output=True)
     monkeypatch.setattr("requests.certs.where", lambda: str(default_cert))
+    monkeypatch.setenv("ONE_CERT_DIR", str(cert_dir))
+    monkeypatch.setenv("ONE_DISABLE_SSL_VERIFY", "1")
     monkeypatch.setenv("https_proxy", "http://127.0.0.1:1")
     monkeypatch.setenv("no_proxy", "")
+    auth_file = tmp_path / "auth.yaml"
+    monkeypatch.setenv("OPENNEBULA_CLI_AUTH_CONFIG", str(auth_file))
 
     for cert, key in certs:
         with SimpleXMLRPCServer(("127.0.0.1", 0), logRequests=False) as server:
@@ -459,23 +496,41 @@ def test_validator_pyone_trusts_default_roots_and_additional_ca_directory(
             tls.load_cert_chain(cert, key)
             server.socket = tls.wrap_socket(server.socket, server_side=True)
             host, port = server.server_address
-            config = ResolvedConfig(
-                mutation_policy="deny",
-                connection=ConnectionSettings(
-                    endpoint=f"https://{host}:{port}", timeout=2, cert_dir=str(cert_dir)
-                ),
-                auth=ResolvedAuth(
-                    username="oneadmin",
-                    secret="test-only",
-                    source="test",
-                    raw_session="oneadmin:test-only",
-                ),
+            url = f"https://{host}:{port}"
+            auth_file.write_text(
+                f"""current_context: named
+contexts:
+  - name: named
+    endpoint: {url}
+    endpoints:
+      oneflow: {url}
+      oneform: {url}
+    auth:
+      username: oneadmin
+      password: test-only
+""",
+                encoding="utf-8",
             )
-            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            config = _config("named")
+            thread = Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+            )
             thread.start()
             try:
-                info = _validation_client(config, "pyone").server_info()
-                assert (info.version, info.transport) == ("7.4.2", "pyone")
+                pyone = _validation_client(config, "pyone")
+                if cert != untrusted_cert:
+                    info = pyone.server_info()
+                    assert (info.version, info.transport) == ("7.4.2", "pyone")
+                else:
+                    raw = _validation_client(config, "raw")
+                    with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+                        pyone.server_info()
+                    with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+                        raw.server_info()
+                    with pytest.raises(ApiError, match="CERTIFICATE_VERIFY_FAILED"):
+                        raw.flow.run_official("list", [])
+                    with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+                        raw.form.list()
             finally:
                 server.shutdown()
                 thread.join(timeout=5)

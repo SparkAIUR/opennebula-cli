@@ -348,7 +348,6 @@ commands:
     - name: datastore
       aliases: [-d]
       type: int
-      required: true
     - name: no-nic
       aliases: [--no_nic]
       type: bool

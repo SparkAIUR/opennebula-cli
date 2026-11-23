@@ -3,8 +3,8 @@
 ## 7.4.2
 
 - Target OpenNebula 7.4.2 EE with the 7.4 profile and retain 7.0.x compatibility.
-- Fix `vm restore` to send the disk selector with the backup increment. Use
-  `--disk-id ID` to restore one disk. Both selectors default to `-1`.
+- Fix whole-VM restore to send the upstream all-disks value with the backup
+  increment. Individual disk selection is unavailable on the 7.0 and 7.4 profiles.
 - Fix raw XML-RPC error handling when OpenNebula includes a resource ID and
   replication index. Failed mutations surface an `ApiFault` instead of appearing
   to succeed.

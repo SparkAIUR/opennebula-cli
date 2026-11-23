@@ -841,14 +841,10 @@ commands:
     - name: increment
       type: int
       default: -1
-    - name: disk-id
-      type: int
-      default: -1
     parity:
       status: implemented
       source: official-cli
-      notes: Captured OpenNebula 7.0.2 command coverage; validated locally with fake/static
-        tests only.
+      notes: Whole-VM restore sends the all-disks sentinel. Individual disk selection is unavailable.
   resume:
     aliases: []
     handler: rpc

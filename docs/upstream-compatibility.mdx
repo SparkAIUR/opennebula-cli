@@ -10,12 +10,16 @@ review time. The published Ruby gem matched its registry SHA-256
 `4f955c5d96776dbdcca19c0a1a1f824dea44946ca68dc2b2d797fe25f7695b93`.
 PyPI still listed `pyone` 7.3.80 as the latest published version.
 
-The Ruby client agrees with the public 7.4.1 source on VM restore arguments:
-VM ID, backup image ID, increment ID, and disk ID. The CLI now sends all four.
-Use `one vm restore 7 18 --increment 3 --disk-id 0` to select a disk and backup
-increment. The default is the latest increment and all disks. The raw transport
-also handles XML-RPC replies that append resource and replication metadata to
-the status, value, and error code. An error still stops the operation.
+The Ruby client agrees with the public 7.4.1 source on the four VM restore
+arguments. Whole-VM restore sends the VM ID, backup image ID, increment ID,
+and `-1` for all backed-up disks. `--increment ID` selects a backup increment.
+The default is the latest increment. The CLI and SDK reject explicit disk
+selectors before contacting the server because the Ceph driver can report
+success when the selected disk is absent from the backup.
+[OpenNebula XML-RPC API](https://docs.opennebula.io/7.4/product/integration_references/system_interfaces/api/#onevmrestore) · [Ceph restore driver](https://github.com/OpenNebula/one/blob/release-7.0.2/src/tm_mad/ceph/restore)
+
+The raw transport handles XML-RPC faults that append resource and replication
+metadata to the status, value, and error code.
 
 The CLI and SDK make `image restore` unavailable on the 7.0 and 7.4 profiles.
 An omitted increment can select increment zero, and a missing explicit increment
@@ -27,14 +31,26 @@ CLI and SDK command set. This release checks compatibility for the existing
 command surface. The local regression suite exercises both the short and extended
 XML-RPC error envelopes and retains the 7.0.2 protocol fixture.
 
-Authenticated production read-only validation passed on 2026-11-23 against
-OpenNebula 7.4.2 with PyONE and raw XML-RPC forced separately. Both selected
-the 7.4 profile. VM, host, image, template, virtual network, datastore, and
-cluster list/show/full checks passed. ACL and OneFlow lists also passed.
-The first raw image list failed on an empty image template. The corrected
-model treats it as an empty mapping, and the full read-only matrix passed on
-rerun. The server had no configured OneForm endpoint. Restore and VM-group
-mutation results are covered by local protocol fixtures.
+### Production read-only evidence
+
+The 2026-11-23 result recorded in `7a870f666dd70306fb196b9ca34c72911d5a4d0f`
+used the validator before it gained direct, proxy-free routing. Forced PyONE
+and raw XML-RPC selected the 7.4 profile against OpenNebula 7.4.2. VM, host,
+image, template, virtual network, datastore, and cluster list/show/full checks
+passed, as did ACL and OneFlow lists. The first raw image list failed on an
+empty image template. The model now treats it as an empty mapping, and the
+rerun passed. OneForm was unconfigured.
+
+The release owner separately verified commit
+`3dd4ba0a3b7dc7792a0db4682114afe9fe9f9ae7` against the authorized `spark-prod`
+OpenNebula 7.4.2 HTTP context. Forced PyONE and raw XML-RPC passed the seven
+resource-family checks, ACL, and OneFlow. OneForm was unconfigured and
+mutations were denied.
+
+The final release candidate is pending its own production readback. Direct
+routing, redirect rejection, and HTTPS certificate verification are covered
+by loopback fixtures. Mutation evidence is local, and disposable live
+mutation validation remains a separate gate.
 
 ## OpenNebula 7.4.1
 

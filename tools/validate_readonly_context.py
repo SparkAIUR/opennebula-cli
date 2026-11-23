@@ -32,7 +32,10 @@ def _config(context: str) -> ResolvedConfig:
 
 
 def _validation_client(config: ResolvedConfig, backend: str) -> OneClient:
-    return OneClient._from_config(config, backend=backend, direct=True)
+    connection = config.connection.model_copy(update={"verify_ssl": True})
+    return OneClient._from_config(
+        config.model_copy(update={"connection": connection}), backend=backend, direct=True
+    )
 
 
 def _check_family(
@@ -63,8 +66,9 @@ def validate(context: str, *, expect_version: str | None = None) -> dict[str, ob
     }
     backends = summary["backends"]
     assert isinstance(backends, dict)
-    for backend in ("pyone", "raw"):
-        client = _validation_client(config, backend)
+    pyone_client = _validation_client(config, "pyone")
+    raw_client = _validation_client(config, "raw")
+    for backend, client in (("pyone", pyone_client), ("raw", raw_client)):
         info = client.server_info()
         if expect_version is not None and info.version != expect_version:
             raise ValueError(f"{backend} returned an unexpected OpenNebula server version.")
@@ -88,9 +92,8 @@ def validate(context: str, *, expect_version: str | None = None) -> dict[str, ob
         backends[backend] = checks
 
     rest_checks: dict[str, object] = {}
-    rest_client = _validation_client(config, "raw")
     try:
-        flow_records = rest_client.flow.run_official("list", [])
+        flow_records = raw_client.flow.run_official("list", [])
         flow_roles = [role for record in flow_records for role in getattr(record, "roles", [])]
         rest_checks["oneflow"] = {
             "count": len(flow_records),
@@ -111,7 +114,7 @@ def validate(context: str, *, expect_version: str | None = None) -> dict[str, ob
     if "oneform" in config.connection.service_endpoints:
         try:
             rest_checks["oneform"] = {
-                "count": len(rest_client.form.list()),
+                "count": len(raw_client.form.list()),
                 "list": "pass",
             }
         except Exception as exc:

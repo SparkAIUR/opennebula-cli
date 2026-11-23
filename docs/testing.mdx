@@ -40,9 +40,9 @@ uv run pytest tests/integration/test_local_741_contract.py
 
 The local matrix covers version negotiation, VM and image reads, VM restore
 arguments and both fault formats, and duplicate VM-group membership faults.
-It checks that image restore stops before contact, that a literal XML-RPC
-image restore reports authorization faults, and that raw mutations submit
-once when the connection drops.
+It checks that image restore and explicit VM disk selectors stop before contact,
+that a literal XML-RPC image restore reports authorization faults, and that raw
+mutations submit once when the connection drops.
 
 ## Read-only live capture
 
@@ -122,4 +122,8 @@ uv run python tools/validate_readonly_context.py --context <name> --expect-versi
 
 The validator forces each XML-RPC backend in turn, denies mutations, and checks
 the authenticated server version before listing resources on that backend.
-Authenticated validation requests connect directly and reject redirects.
+Authenticated validation requests connect directly over the configured HTTP
+or HTTPS endpoint and reject redirects. HTTPS checks always verify the server
+certificate and add any configured CA directory to the default trust roots.
+See the [compatibility audit](upstream-compatibility) for commit-specific
+production evidence and the pending readback for the final release candidate.

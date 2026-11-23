@@ -26,9 +26,7 @@ if TYPE_CHECKING:
 
 
 class _DirectXmlRpcTransport(xmlrpc.client.Transport):
-    def __init__(
-        self, endpoint: str, timeout: float, verify_ssl: bool, cert_dir: str | None
-    ) -> None:
+    def __init__(self, endpoint: str, timeout: float, cert_dir: str | None) -> None:
         super().__init__()
         self._scheme = urlsplit(endpoint).scheme
         self._timeout = timeout
@@ -37,11 +35,7 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
             from requests.certs import where  # type: ignore[import-untyped]
 
             context = ssl.create_default_context()
-            if verify_ssl:
-                context.load_verify_locations(cafile=where(), capath=cert_dir)
-            else:
-                context.check_hostname = False
-                context.verify_mode = ssl.CERT_NONE
+            context.load_verify_locations(cafile=where(), capath=cert_dir)
         self._opener = _direct_opener(context)
 
     def request(
@@ -89,9 +83,11 @@ class PyoneTransport:
             kwargs["https_verify"] = verify_ssl
         if cert_dir and "cert_dir" in parameters:
             kwargs["cert_dir"] = cert_dir
+        if _direct:
+            kwargs["protocol"] = "xmlrpc"
         self._client = pyone.OneServer(endpoint, **kwargs)
         if _direct:
-            transport = _DirectXmlRpcTransport(endpoint, timeout, verify_ssl, cert_dir)
+            transport = _DirectXmlRpcTransport(endpoint, timeout, cert_dir)
             xmlrpc.client.ServerProxy.__init__(self._client, endpoint, transport=transport)
 
     @property
