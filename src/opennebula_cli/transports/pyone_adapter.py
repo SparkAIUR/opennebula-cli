@@ -7,7 +7,7 @@ import inspect
 import re
 import ssl
 import xmlrpc.client
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opennebula_cli.sdk.exceptions import (
     ApiError,
@@ -17,6 +17,44 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
+
+if TYPE_CHECKING:
+    from _typeshed import SizedBuffer
+
+
+class _PinnedRequestsTransport(xmlrpc.client.Transport):
+    def __init__(self, scheme: str, timeout: float, verify: bool | str) -> None:
+        super().__init__()
+        self._scheme = scheme
+        self._timeout = timeout
+        self._verify = verify
+
+    def request(
+        self,
+        host: str | tuple[str, dict[str, str]],
+        handler: str,
+        request_body: SizedBuffer,
+        verbose: bool = False,
+    ) -> tuple[Any, ...]:
+        import requests  # type: ignore[import-untyped]
+
+        hostname, headers, _ = self.get_host_info(host)
+        with requests.post(
+            f"{self._scheme}://{hostname}{handler}",
+            data=request_body,
+            headers={"Content-Type": "text/xml", **dict(headers)},
+            timeout=self._timeout,
+            verify=self._verify,
+            allow_redirects=False,
+        ) as response:
+            if response.status_code != 200:
+                raise ConnectionError(
+                    f"PyONE XML-RPC returned HTTP {response.status_code}.", transport="pyone"
+                )
+            parser, unmarshaller = self.getparser()
+            parser.feed(response.content)
+            parser.close()
+            return unmarshaller.close()
 
 
 class PyoneTransport:
@@ -30,6 +68,7 @@ class PyoneTransport:
         timeout: float,
         verify_ssl: bool,
         cert_dir: str | None = None,
+        follow_redirects: bool = True,
     ) -> None:
         try:
             import pyone
@@ -43,6 +82,11 @@ class PyoneTransport:
         if cert_dir and "cert_dir" in parameters:
             kwargs["cert_dir"] = cert_dir
         self._client = pyone.OneServer(endpoint, **kwargs)
+        if not follow_redirects:
+            scheme = "https" if endpoint.startswith("https://") else "http"
+            verify = (cert_dir or True) if verify_ssl else False
+            transport = _PinnedRequestsTransport(scheme, timeout, verify)
+            xmlrpc.client.ServerProxy.__init__(self._client, endpoint, transport=transport)
 
     @property
     def name(self) -> str:
@@ -75,6 +119,8 @@ class PyoneTransport:
             raise TlsError(str(exc), method=method, transport=self.name) from exc
         except builtins.TimeoutError as exc:
             raise TimeoutError(str(exc), method=method, transport=self.name) from exc
+        except ConnectionError:
+            raise
         except OSError as exc:
             raise ConnectionError(str(exc), method=method, transport=self.name) from exc
         except Exception as exc:  # pragma: no cover - depends on live backend

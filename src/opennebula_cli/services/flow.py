@@ -8,7 +8,7 @@ from base64 import b64encode
 from collections.abc import Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urlparse, urlunparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPSHandler, Request, build_opener, urlopen
 
 from opennebula_cli.config.models import ResolvedConfig
 from opennebula_cli.sdk.exceptions import ApiError, PolicyError
@@ -20,6 +20,7 @@ from opennebula_cli.services.official import (
     parse_official_args,
     require_positionals,
 )
+from opennebula_cli.transports.rest import RejectRedirects
 
 
 class OneFlowService:
@@ -164,12 +165,15 @@ class OneFlowService:
 
         request = Request(target_url, method=method, headers=headers, data=payload)
 
+        connection = self._config.connection
+        context = self._ssl_context()
         try:
-            with urlopen(
-                request,
-                timeout=self._config.connection.timeout,
-                context=self._ssl_context(),
-            ) as response:
+            if connection.follow_redirects:
+                response = urlopen(request, timeout=connection.timeout, context=context)
+            else:
+                opener = build_opener(RejectRedirects(), HTTPSHandler(context=context))
+                response = opener.open(request, timeout=connection.timeout)
+            with response:
                 data = bytes(response.read())
         except HTTPError as exc:
             reason = str(exc.reason) if exc.reason is not None else f"HTTP {exc.code}"

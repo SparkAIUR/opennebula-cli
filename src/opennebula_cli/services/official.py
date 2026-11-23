@@ -101,12 +101,14 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
     return ParsedArgs(positionals=positionals, options=options, flags=flags)
 
 
-def _parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
-    value_options = {"--increment": "increment", "--disk-id": "disk_id"}
+def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
+    value_options = {"--disk-id": "disk_id"}
     switches: set[str] = set()
     if family == "image":
         value_options.update({"--datastore": "datastore", "-d": "datastore", "--name": "name"})
-        switches = {"--no-nic", "--no-ip"}
+        switches = {"--no-nic", "--no-ip", "--no_nic", "--no_ip"}
+    else:
+        value_options["--increment"] = "increment"
 
     parsed = ParsedArgs([], {}, set())
     tokens = iter(argv)
@@ -115,7 +117,11 @@ def _parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
             parsed.positionals.append(token)
             continue
 
-        option, separator, value = token.partition("=")
+        option, separator, value = (
+            token.partition("=") if token.startswith("--") else (token, "", "")
+        )
+        if family == "image" and option == "--increment":
+            raise ApiError("image restore uses the latest increment and rejects --increment.")
         if option in switches:
             if separator:
                 raise ApiError(f"{family} restore {option} does not take a value.")
@@ -426,7 +432,7 @@ def run_official_command(
     """Run a captured official command through XML-RPC-shaped operations."""
 
     parsed = (
-        _parse_restore_args(argv, family)
+        parse_restore_args(argv, family)
         if verb == "restore" and family in {"vm", "image"}
         else parse_official_args(argv)
     )
@@ -805,16 +811,11 @@ def _run_image(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) ->
         for flag in ("no_nic", "no_ip"):
             if flag in parsed.flags:
                 restore_options.append(f'{flag.upper()} = "YES"')
-        for option, key in (
-            ("name", "NAME"),
-            ("increment", "INCREMENT_ID"),
-            ("disk_id", "DISK_ID"),
-        ):
-            value = parsed.options.get(option)
-            if value is not None:
-                if option != "name":
-                    value = str(_restore_id(value, option.replace("_", " ")))
-                restore_options.append(f"{key} = {quote_template_value(value)}")
+        if (name := parsed.options.get("name")) is not None:
+            restore_options.append(f"NAME = {quote_template_value(name)}")
+        if (disk_id := parsed.options.get("disk_id")) is not None:
+            disk = _restore_id(disk_id, "disk ID")
+            restore_options.append(f"DISK_ID = {quote_template_value(disk)}")
         options_template = "\n".join(restore_options) + ("\n" if restore_options else "")
         transport.call(f"{prefix}.restore", image_id, datastore_id, options_template)
         return _ack("image", image_id, verb)

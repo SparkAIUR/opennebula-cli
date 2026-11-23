@@ -11,7 +11,7 @@ from opennebula_cli.sdk.client import OneClient
 
 
 def _config(context: str) -> ResolvedConfig:
-    return merge_runtime_config(
+    config = merge_runtime_config(
         profile_name=None,
         profile=None,
         context_name=context,
@@ -28,7 +28,13 @@ def _config(context: str) -> ResolvedConfig:
         verbose=0,
         debug=False,
         allow_service_env_overrides=False,
-    ).model_copy(update={"mutation_policy": "deny"})
+    )
+    return config.model_copy(
+        update={
+            "mutation_policy": "deny",
+            "connection": config.connection.model_copy(update={"follow_redirects": False}),
+        }
+    )
 
 
 def _check_family(

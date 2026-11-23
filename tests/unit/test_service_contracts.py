@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -148,14 +149,15 @@ def test_image_restore_rejects_invalid_datastore_without_contact(datastore: str)
     assert transport.calls == []
 
 
-def test_image_restore_quotes_template_values() -> None:
+def test_image_restore_preserves_a_valid_name_as_one_template_attribute() -> None:
     transport = StubTransport({"one.image.restore": "42 51"})
-    run_official_command(
-        transport, "image", "restore", ["7", "-d", "0", "--name", 'e2e-"quoted"\\name']
-    )
-    assert transport.calls == [
-        ("one.image.restore", (7, 0, 'NAME = "e2e-\\"quoted\\"\\\\name"\n'))
-    ]
+    name = "e2e restore = west"
+    run_official_command(transport, "image", "restore", ["7", "-d", "0", "--name", name])
+    [(method, (image_id, datastore_id, template))] = transport.calls
+    assert (method, image_id, datastore_id) == ("one.image.restore", 7, 0)
+    parsed = re.fullmatch(r'NAME\s*=\s*"([^"\n]*)"\s*', template)
+    assert parsed is not None
+    assert parsed.group(1) == name
 
 
 @pytest.mark.parametrize(
@@ -191,7 +193,10 @@ def test_vm_restore_sends_increment_and_disk_id(
         ("image", ["18", "-d", "2", "--name", "--no-ip"]),
         ("image", ["18", "-d", "2", "--no-nic=false"]),
         ("image", ["18", "-d", "2", "--no-ip", "false"]),
+        ("image", ["18", "-d", "2", "--no_nic=false"]),
+        ("image", ["18", "-d", "2", "--no_ip", "false"]),
         ("image", ["18", "-d", "2", "--datastore=3"]),
+        ("image", ["18", "-d=2"]),
         ("image", ["18", "19", "-d", "2"]),
     ],
 )
@@ -199,6 +204,15 @@ def test_restore_rejects_ambiguous_arguments_before_rpc(family: str, args: list[
     transport = StubTransport({})
     with pytest.raises(ApiError):
         run_official_command(transport, family, "restore", args)
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize("args", [["--increment", "99"], ["--increment=99"]])
+def test_image_restore_rejects_explicit_increment_selection(args: list[str]) -> None:
+    transport = StubTransport({})
+    service = ImageService(transport)
+    with pytest.raises(ApiError, match="uses the latest increment"):
+        service.run_official("restore", ["18", "--datastore=2", *args])
     assert transport.calls == []
 
 

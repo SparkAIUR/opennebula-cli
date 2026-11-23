@@ -209,7 +209,8 @@ OFFICIAL_COMMAND_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "persistent": "Makes the given Image persistent.",
         "rename": "Renames the Image",
         "restore": "Restore a backup image. Requires --datastore ID (or -d ID). "
-        "Supports --no-nic, --no-ip, --name, --increment, and --disk-id.",
+        "Uses the latest increment. Supports --no-nic (--no_nic), --no-ip (--no_ip), "
+        "--name, and --disk-id.",
         "show": "Shows information for the given Image",
         "snapshot-delete": "Deletes a snapshot from the image",
         "snapshot-flatten": "Flattens the snapshot and removes all other snapshots in the image",

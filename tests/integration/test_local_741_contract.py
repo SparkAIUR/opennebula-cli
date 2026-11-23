@@ -11,6 +11,7 @@ from base64 import b64encode
 from collections.abc import Iterator
 from pathlib import Path
 from threading import Thread
+from xmlrpc.client import loads
 from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 
 import pytest
@@ -20,18 +21,17 @@ from opennebula_cli.auth.models import ResolvedAuth
 from opennebula_cli.cli.app import app
 from opennebula_cli.config.models import ConnectionSettings, ResolvedConfig
 from opennebula_cli.sdk.client import OneClient
-from opennebula_cli.sdk.exceptions import ApiError, ApiFault
+from opennebula_cli.sdk.exceptions import ApiError, ApiFault, ConnectionError, PolicyError
 from opennebula_cli.sdk.models.common import Ack
-from tools.validate_readonly_context import validate
+from tools.validate_readonly_context import _config, validate
 
 VM_XML = """<VM><ID>7</ID><NAME>e2e-741-vm</NAME><STATE>3</STATE><LCM_STATE>3</LCM_STATE>
 <TEMPLATE/><USER_TEMPLATE/></VM>"""
 IMAGE_XML = "<IMAGE><ID>13</ID><NAME>e2e-empty-template</NAME><STATE>1</STATE><TEMPLATE/></IMAGE>"
-RESTORE_OPTIONS = (
-    'NO_NIC = "YES"\nNO_IP = "YES"\nNAME = "e2e-restored"\nINCREMENT_ID = "0"\nDISK_ID = "1"\n'
-)
+RESTORE_OPTIONS = 'NO_NIC = "YES"\nNO_IP = "YES"\nNAME = "e2e-restored"\nDISK_ID = "1"\n'
 VM_RESTORE_ERROR = "VM is not in POWEROFF state"
 REST_AUTH = "Basic " + b64encode(b"oneadmin:test-only").decode("ascii")
+REPLICATION_INDEX = str(1 << 42)
 
 
 @pytest.fixture
@@ -46,13 +46,44 @@ def ambient_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture(params=["7.4.0", "7.4.1", "7.4.2"])
-def endpoint(request: pytest.FixtureRequest) -> Iterator[tuple[str, str, list[tuple[object, ...]]]]:
+def endpoint(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[str, str, list[tuple[object, ...]]]]:
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    calls: list[tuple[object, ...]] = []
+
     class Handler(SimpleXMLRPCRequestHandler):
+        def _redirect(self, status: int) -> None:
+            self.send_response(status)
+            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/sink")
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            if self.path in {"/redirect/307", "/redirect/308", "/disconnect", "/sink"}:
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path.startswith("/redirect/"):
+                    self._redirect(int(self.path.rsplit("/", 1)[1]))
+                else:
+                    args, method = loads(body)
+                    calls.append((method, *args))
+                    self.close_connection = True
+                return
+            super().do_POST()
+
         def do_GET(self) -> None:
+            if self.path == "/redirect/service":
+                self._redirect(302)
+                return
+            if self.path == "/sink":
+                calls.append(("rest-redirect", self.headers.get("Authorization")))
             if self.headers.get("Authorization") != REST_AUTH:
                 self.send_error(401)
                 return
-            payloads = {"/service": b'{"DOCUMENT_POOL": {}}', "/api/v1/drivers?enabled=false": b"[]"}
+            payloads = {
+                "/service": b'{"DOCUMENT_POOL": {}}',
+                "/sink": b'{"DOCUMENT_POOL": {}}',
+                "/api/v1/drivers?enabled=false": b"[]",
+            }
             payload = payloads.get(self.path)
             if payload is None:
                 self.send_error(404)
@@ -61,9 +92,16 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[tuple[str, str, list[tu
             self.end_headers()
             self.wfile.write(payload)
 
-    server = SimpleXMLRPCServer(("127.0.0.1", 0), Handler, logRequests=False, allow_none=True)
+    class Server(SimpleXMLRPCServer):
+        def _marshaled_dispatch(self, data, dispatch_method=None, path=None):
+            response = super()._marshaled_dispatch(data, dispatch_method, path)
+            return response.replace(
+                f"<string>{REPLICATION_INDEX}</string>".encode(),
+                f"<i8>{REPLICATION_INDEX}</i8>".encode(),
+            )
+
+    server = Server(("127.0.0.1", 0), Handler, logRequests=False, allow_none=True)
     version = request.param
-    calls: list[tuple[object, ...]] = []
 
     def server_version(session: str) -> list[object]:
         if session != "oneadmin:test-only":
@@ -91,7 +129,7 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[tuple[str, str, list[tu
     def restore(session: str, image_id: int, datastore_id: int, options: str) -> list[object]:
         calls.append(("one.image.restore", session, image_id, datastore_id, options))
         if image_id == 13:
-            return [False, "Not authorized to restore image", 0x0200, image_id, 0]
+            return [False, "Not authorized to restore image", 0x0200, image_id, REPLICATION_INDEX]
         return [True, "42 51 52", 0]
 
     def vm_restore(
@@ -101,17 +139,17 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[tuple[str, str, list[tu
         if vm_id == 8:
             return [False, VM_RESTORE_ERROR, 0x0800]
         if vm_id == 9:
-            return [False, VM_RESTORE_ERROR, 0x0800, vm_id, 42]
+            return [False, VM_RESTORE_ERROR, 0x0800, vm_id, REPLICATION_INDEX]
         return [True, vm_id, 0]
 
     def vmgroup_add(session: str, vm_id: int, group_id: int, role: str) -> list[object]:
         calls.append(("one.vm.vmgroupadd", session, vm_id, group_id, role))
-        return [False, "VM is already part of a VM Group", 0x0800, vm_id, 0]
+        return [False, "VM is already part of a VM Group", 0x0800, vm_id, REPLICATION_INDEX]
 
     server.register_function(restore, "one.image.restore")
     server.register_function(vm_restore, "one.vm.restore")
     server.register_function(vmgroup_add, "one.vm.vmgroupadd")
-    thread = Thread(target=server.serve_forever, daemon=True)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     host, port = server.server_address
     try:
@@ -159,24 +197,21 @@ def test_images_with_empty_templates_can_be_listed_and_shown(client: OneClient) 
     assert client.image.show(13) == image
 
 
-@pytest.mark.parametrize("datastore_option", ["--datastore", "-d"])
-def test_restore_sends_required_datastore_and_escaped_options_once(
+@pytest.mark.parametrize("datastore_args", [["--datastore", "2"], ["--datastore=2"], ["-d", "2"]])
+def test_image_restore_sends_datastore_and_latest_increment_options_once(
     client: OneClient,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
-    datastore_option: str,
+    datastore_args: list[str],
 ) -> None:
     result = client.image.run_official(
         "restore",
         [
             "7",
-            datastore_option,
-            "2",
+            *datastore_args,
             "--no-nic",
             "--no-ip",
             "--name",
             "e2e-restored",
-            "--increment",
-            "+000",
             "--disk-id",
             "+01",
         ],
@@ -253,7 +288,8 @@ def test_restore_cli_forwards_flags_before_the_resource_id(
             "json",
             "image",
             "restore",
-            "--no-ip",
+            "--no_ip",
+            "--no_nic",
             "7",
             "-d",
             "2",
@@ -261,14 +297,66 @@ def test_restore_cli_forwards_flags_before_the_resource_id(
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["action"] == "restore"
-    assert endpoint[2] == [("one.image.restore", "oneadmin:test-only", 7, 2, 'NO_IP = "YES"\n')]
+    assert endpoint[2] == [
+        ("one.image.restore", "oneadmin:test-only", 7, 2, 'NO_NIC = "YES"\nNO_IP = "YES"\n')
+    ]
 
 
+def test_image_restore_cli_rejects_increment_before_any_rpc(
+    runner: CliRunner,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    ambient_profile: None,
+) -> None:
+    url, _, calls = endpoint
+    result = runner.invoke(
+        app,
+        [
+            "--endpoint",
+            f"{url}/disconnect",
+            "--auth",
+            "literal:oneadmin:test-only",
+            "--backend",
+            "raw",
+            "image",
+            "restore",
+            "7",
+            "-d",
+            "2",
+            "--increment=99",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "uses the latest increment" in result.output
+    assert calls == []
+
+
+@pytest.mark.parametrize("literal", [False, True], ids=["typed", "literal"])
+def test_raw_restore_is_submitted_once_after_response_connection_closes(
+    endpoint: tuple[str, str, list[tuple[object, ...]]], literal: bool
+) -> None:
+    url, _, calls = endpoint
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=f"{url}/disconnect"),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    client = OneClient.from_config(config, backend="raw")
+    with pytest.raises(ConnectionError):
+        if literal:
+            client.raw.call("one.image.restore", [7, 2, ""])
+        else:
+            client.image.run_official("restore", ["7", "-d", "2"])
+    assert calls == [("one.image.restore", "oneadmin:test-only", 7, 2, "")]
+
+
+@pytest.mark.parametrize("redirect_flow", [False, True], ids=["direct", "redirected-flow"])
 def test_readonly_validation_uses_named_context_for_rpc_and_rest(
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     ambient_profile: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    redirect_flow: bool,
 ) -> None:
     url, version, calls = endpoint
     auth = tmp_path / "auth.yaml"
@@ -278,7 +366,7 @@ contexts:
   - name: named
     endpoint: {url}
     endpoints:
-      oneflow: {url}
+      oneflow: {url}{'/redirect' if redirect_flow else ''}
       oneform: {url}
     auth:
       username: oneadmin
@@ -292,7 +380,6 @@ contexts:
     monkeypatch.setenv("ONEFORM_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("ONEFORM_USER", "ambient")
     monkeypatch.setenv("ONEFORM_PASSWORD", "unused")
-    monkeypatch.setenv("no_proxy", "127.0.0.1")
 
     receipt = validate("named", expect_version=version)
 
@@ -303,6 +390,20 @@ contexts:
         assert checks["transport"] == backend
         assert checks["server_version"] == version
         assert checks["profile"] == "7.4"
-    assert receipt["rest"]["oneflow"]["list"] == "pass"
+        config = _config("named")
+        client = OneClient.from_config(config, backend=backend)
+        with pytest.raises(PolicyError, match="denies mutating method one.image.restore"):
+            client.image.run_official("restore", ["7", "-d", "2"])
+        for status in (307, 308):
+            pinned = config.model_copy(
+                update={
+                    "connection": config.connection.model_copy(
+                        update={"endpoint": f"{url}/redirect/{status}"}
+                    )
+                }
+            )
+            with pytest.raises((ApiError, ConnectionError), match=str(status)):
+                OneClient.from_config(pinned, backend=backend).server_info()
+    assert receipt["rest"]["oneflow"]["list"] == ("unavailable" if redirect_flow else "pass")
     assert receipt["rest"]["oneform"]["list"] == "pass"
     assert calls == []

@@ -16,7 +16,7 @@ from opennebula_cli.sdk.exceptions import ApiError, AuthError, ConnectionError
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-class _RejectRedirects(HTTPRedirectHandler):
+class RejectRedirects(HTTPRedirectHandler):
     def redirect_request(
         self,
         req: Request,
@@ -56,7 +56,7 @@ class JsonRestTransport:
             if not verify_ssl:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
-        self._opener = build_opener(_RejectRedirects(), HTTPSHandler(context=context))
+        self._opener = build_opener(RejectRedirects(), HTTPSHandler(context=context))
 
     @staticmethod
     def _safe_url(url: str) -> str:

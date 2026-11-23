@@ -122,3 +122,4 @@ uv run python tools/validate_readonly_context.py --context <name> --expect-versi
 
 The validator forces each XML-RPC backend in turn, denies mutations, and checks
 the authenticated server version before listing resources on that backend.
+Authenticated validation requests reject redirects.

@@ -16,8 +16,17 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
+from opennebula_cli.transports.policy import is_read_only_method
 
 METHOD_PATTERN = re.compile(r"^one(?:\.[a-z][a-z0-9_]*){2,3}$")
+
+
+class _SingleRequestTransport(xmlrpc.client.Transport):
+    request = xmlrpc.client.Transport.single_request
+
+
+class _SingleRequestSafeTransport(_SingleRequestTransport, xmlrpc.client.SafeTransport):
+    pass
 
 
 class RawXmlRpcTransport:
@@ -41,10 +50,14 @@ class RawXmlRpcTransport:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
             transport: xmlrpc.client.Transport = xmlrpc.client.SafeTransport(context=context)
+            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(context=context)
         else:
             transport = xmlrpc.client.Transport()
+            single = _SingleRequestTransport()
         transport.timeout = timeout  # type: ignore[attr-defined]
+        single.timeout = timeout  # type: ignore[attr-defined]
         self._server = xmlrpc.client.ServerProxy(endpoint, transport=transport, allow_none=True)
+        self._single_server = xmlrpc.client.ServerProxy(endpoint, transport=single, allow_none=True)
 
     @property
     def name(self) -> str:
@@ -67,14 +80,20 @@ class RawXmlRpcTransport:
     def _invoke(self, method: str, *args: object) -> Any:
         self.validate_method(method)
         try:
-            target: Any = getattr(self._server, method)
+            server = self._server if is_read_only_method(method) else self._single_server
+            target: Any = getattr(server, method)
             response = target(self._session, *args)
             if (
                 isinstance(response, (list, tuple))
-                and len(response) >= 3
+                and response
                 and isinstance(response[0], bool)
             ):
-                # OpenNebula can append the resource ID and replication index on failure.
+                if len(response) != 3 and (len(response) != 5 or response[0]):
+                    raise ApiError(
+                        "Unexpected OpenNebula XML-RPC response envelope.",
+                        method=method,
+                        transport=self.name,
+                    )
                 success, payload, code = response[:3]
                 if not success:
                     raise ApiFault(
@@ -86,7 +105,7 @@ class RawXmlRpcTransport:
                     )
                 return payload
             return response
-        except ApiFault:
+        except ApiError:
             raise
         except xmlrpc.client.Fault as exc:
             raise ApiFault(

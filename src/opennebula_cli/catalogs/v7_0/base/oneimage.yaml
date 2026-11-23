@@ -350,13 +350,13 @@ commands:
       type: int
       required: true
     - name: no-nic
+      aliases: [--no_nic]
       type: bool
     - name: no-ip
+      aliases: [--no_ip]
       type: bool
     - name: name
       type: str
-    - name: increment
-      type: int
     - name: disk-id
       type: int
     parity:

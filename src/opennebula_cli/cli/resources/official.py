@@ -10,6 +10,7 @@ from opennebula_cli.cli.error_handlers import raise_cli_error
 from opennebula_cli.cli.help_examples import command_epilog
 from opennebula_cli.cli.official_help_texts import official_command_description
 from opennebula_cli.cli.runtime import require_state
+from opennebula_cli.services.official import parse_restore_args
 
 COMMAND_CONTEXT = {"allow_extra_args": True, "ignore_unknown_options": True}
 VERSIONED_CAPABILITIES = {
@@ -59,12 +60,15 @@ def _make_official_command(family: str, command_name: str) -> Any:
 
         state = require_state(ctx)
         try:
+            args = list(ctx.args)
+            if (family, command_name) == ("image", "restore"):
+                parse_restore_args(args, family)
             client = state.client()
             capability = VERSIONED_CAPABILITIES.get((family, command_name))
             if capability is not None:
                 client.require_capability(capability)
             service: Any = getattr(client, family.replace("-", "_"))
-            result = service.run_official(command_name, list(ctx.args))
+            result = service.run_official(command_name, args)
             state.render(result, resource=family)
         except Exception as exc:
             raise_cli_error(exc)

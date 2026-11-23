@@ -17,6 +17,11 @@ increment. The default is the latest increment and all disks. The raw transport
 also handles XML-RPC replies that append resource and replication metadata to
 the status, value, and error code. An error still stops the operation.
 
+`image restore` uses the latest increment. The CLI and SDK reject an explicit
+`--increment` before contacting the server because the upstream image driver
+can restore an earlier increment when the requested increment is missing.
+Disk selection remains available with `--disk-id ID`.
+
 Port mirroring is a new 7.4.2 EE API surface and remains outside the typed
 CLI and SDK command set. This release checks compatibility for the existing
 command surface. The local regression suite exercises both the short and extended
@@ -80,7 +85,10 @@ PyPI still lists PyONE `7.3.80` as the latest published version at this audit.
 The existing `>=7.3.80,<7.5` requirement is retained, with both forced backends
 and automatic routing exercised locally.
 
-## Restore contract
+## Historical 7.4.1 restore contract
+
+These examples record the 7.4.1 development behavior. Use the latest-increment
+image restore syntax documented in the 7.4.2 section for the current release.
 
 ```bash
 one --output json image restore 18 --datastore 2 --no-ip --name e2e-restored

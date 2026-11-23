@@ -63,6 +63,7 @@ def build_transport(config: ResolvedConfig, *, backend: str = "auto") -> OpenNeb
             timeout=config.connection.timeout,
             verify_ssl=config.connection.verify_ssl,
             cert_dir=config.connection.cert_dir,
+            follow_redirects=config.connection.follow_redirects,
         )
         if backend == "pyone":
             selected = pyone
