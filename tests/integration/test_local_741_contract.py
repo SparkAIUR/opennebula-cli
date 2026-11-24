@@ -15,6 +15,7 @@ from base64 import b64encode
 from collections.abc import Iterator
 from pathlib import Path
 from threading import Event, Thread
+from traceback import format_exception
 from urllib.parse import urlsplit
 from xmlrpc.client import loads
 from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
@@ -71,8 +72,9 @@ def ambient_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture(params=["7.4.0", "7.4.1", "7.4.2"])
 def endpoint(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Iterator[tuple[str, str, list[tuple[object, ...]]]]:
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
     monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     calls: list[tuple[object, ...]] = []
@@ -103,6 +105,7 @@ def endpoint(
                 "/disconnect",
                 "/sink",
                 "/retry-read",
+                "/truncated",
                 "/gateway/401",
                 "/gateway/500",
                 "/gateway/netrc",
@@ -129,6 +132,12 @@ def endpoint(
                     elif self.path == "/disconnect" or (
                         self.path == "/retry-read" and len(calls) == 1
                     ):
+                        self.close_connection = True
+                    elif self.path == "/truncated":
+                        self.send_response(200)
+                        self.send_header("Content-Length", "100")
+                        self.end_headers()
+                        self.wfile.write(b"<")
                         self.close_connection = True
                     else:
                         response = self.server._marshaled_dispatch(body)
@@ -700,14 +709,11 @@ def loopback_dns(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_pinned_clients_share_requests_origin_and_explicit_auth(
     endpoint: tuple[str, str, list[tuple[object, ...]]],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
     loopback_dns: None,
 ) -> None:
     url, version, calls = endpoint
     port = urlsplit(url).port
     gateway_url = f"http://url-user:p%C3%A9@faß.test:{port}/gateway/origin"
-    monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
     config = ResolvedConfig(
         connection=ConnectionSettings(
             endpoint=gateway_url, service_endpoints={"oneflow": gateway_url}
@@ -737,6 +743,121 @@ def test_pinned_clients_share_requests_origin_and_explicit_auth(
     ]
 
 
+@pytest.mark.parametrize("malformed", ["backslash", "port", "bracket"])
+def test_pinned_endpoint_rejection_precedes_auth_and_omits_userinfo(
+    runner: CliRunner,
+    ambient_profile: None,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    loopback_dns: None,
+    malformed: str,
+) -> None:
+    url, _, calls = endpoint
+    authority = urlsplit(url).netloc
+    password = "fixture-secret"
+    bad_url = {
+        "backslash": f"http://domain\\user:{password}@{authority}",
+        "port": f"http://user:{password}@127.0.0.1:invalid-port",
+        "bracket": f"http://user:{password}@[::1",
+    }[malformed]
+
+    def unexpected_netrc(_url: str) -> None:
+        pytest.fail("NETRC lookup must follow endpoint validation")
+
+    monkeypatch.setattr("requests.utils.get_netrc_auth", unexpected_netrc)
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=bad_url),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    with pytest.raises(ConnectionError, match="Invalid .*endpoint URL") as failure:
+        OneClient.from_config(config, backend="pyone").vm.run_official("restore", ["7", "18"])
+    assert password not in "".join(format_exception(failure.value))
+    for backend in ("pyone", "raw"):
+        with pytest.raises(ConnectionError, match="Invalid .*endpoint URL") as failure:
+            _validation_client(config, backend).server_info()
+        assert password not in "".join(format_exception(failure.value))
+
+    flow_connection = ConnectionSettings(endpoint=url, service_endpoints={"oneflow": bad_url})
+    flow_config = config.model_copy(update={"connection": flow_connection})
+    with pytest.raises(ConnectionError, match="Invalid .*endpoint URL") as failure:
+        _validation_client(flow_config, "raw").flow.run_official("list", [])
+    assert password not in "".join(format_exception(failure.value))
+
+    result = runner.invoke(
+        app,
+        [
+            "--endpoint", bad_url, "--auth", "literal:oneadmin:test-only",
+            "--backend", "pyone", "--output", "json", "vm", "restore", "7", "18",
+        ],
+    )
+    assert result.exit_code == 11, result.output
+    assert "connection_error" in result.output
+    assert password not in result.output
+    assert calls == []
+
+
+def test_raw_restore_entrypoints_preserve_native_url_auth(
+    runner: CliRunner,
+    ambient_profile: None,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url, _, calls = endpoint
+    authority = urlsplit(url).netloc
+    gateway_url = f"http://url-user:p%C3%A9@{authority}/gateway/origin"
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=gateway_url),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    client = OneClient.from_config(config, backend="raw")
+    assert client.vm.run_official("restore", ["7", "18"]) == Ack(
+        resource="vm", id=7, action="restore"
+    )
+    args = [
+        "--endpoint", gateway_url, "--auth", "literal:oneadmin:test-only", "--backend", "raw",
+    ]
+    result = runner.invoke(app, [*args, "vm", "restore", "7", "18"])
+    assert result.exit_code == 0, result.output
+    monkeypatch.setattr(sys, "argv", ["onevm", *args, "restore", "7", "18"])
+    with pytest.raises(SystemExit) as exit_info:
+        onevm()
+    assert exit_info.value.code == 0
+
+    native_auth = "Basic " + b64encode("url-user:pé".encode()).decode("ascii")
+    version = ("origin", authority, native_auth, "one.system.version", "oneadmin:test-only")
+    restore = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
+    submission = ("origin", authority, native_auth, *restore)
+    assert calls == [
+        submission, restore,
+        version, submission, restore,
+        version, submission, restore,
+    ]
+
+
+def test_pinned_pyone_reports_truncation_without_replay(
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+) -> None:
+    url, _, calls = endpoint
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=f"{url}/truncated"),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    with pytest.raises(ConnectionError, match="Incomplete HTTP response"):
+        _validation_client(config, "pyone").server_info()
+    with pytest.raises(ConnectionError, match="Incomplete HTTP response"):
+        OneClient.from_config(config).vm.run_official("restore", ["7", "18"])
+    assert calls == [
+        ("one.system.version", "oneadmin:test-only"),
+        ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1),
+    ]
+
+
 def test_unrelated_pyone_mutations_keep_the_configured_proxy(
     runner: CliRunner,
     ambient_profile: None,
@@ -747,10 +868,11 @@ def test_unrelated_pyone_mutations_keep_the_configured_proxy(
     url, _, calls = endpoint
     monkeypatch.setenv("http_proxy", url)
     monkeypatch.setenv("no_proxy", "")
+    proxy_only = "http://proxy-only.test/legacy-proxy/RPC2"
     result = runner.invoke(
         app,
         [
-            "--endpoint", "http://proxy-only.test/legacy-proxy/RPC2",
+            "--endpoint", proxy_only,
             "--auth", "literal:oneadmin:test-only",
             "--backend", "pyone", "image", "delete", "13",
         ],
@@ -760,6 +882,22 @@ def test_unrelated_pyone_mutations_keep_the_configured_proxy(
         ("proxy", "POST"),
         ("proxy", "POST"),
         ("one.image.delete", "oneadmin:test-only", 13),
+    ]
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=proxy_only),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    calls.clear()
+    client = OneClient.from_config(config, backend="pyone")
+    for increment, disk in ((0, -1), (-1, 0)):
+        assert client.raw.call("one.vm.restore", [7, 18, increment, disk]).result == 7
+    assert calls == [
+        ("proxy", "POST"),
+        ("one.vm.restore", "oneadmin:test-only", 7, 18, 0, -1),
+        ("proxy", "POST"),
+        ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, 0),
     ]
 
 
@@ -842,6 +980,7 @@ def test_xmlrpc_response_timeout_without_global_socket_default(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
     calls: list[tuple[object, ...]] = []
     finished = Event()
 
@@ -905,6 +1044,7 @@ def test_validator_preserves_additive_trust_and_rejects_untrusted_https(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
     openssl = shutil.which("openssl")
     if openssl is None:
         pytest.skip("openssl is required to hash loopback test certificates")

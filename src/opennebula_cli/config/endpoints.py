@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlparse
+from urllib.parse import SplitResult, urlsplit
 
 from opennebula_cli.sdk.exceptions import ConnectionError
 
@@ -13,6 +13,13 @@ SERVICE_PORTS: dict[str, int] = {
     # OneForm is intentionally explicit-only. Its port and proxy path are deployment-defined.
     "oneform": 13013,
 }
+
+
+def split_endpoint(url: str) -> SplitResult:
+    try:
+        return urlsplit(url)
+    except ValueError:
+        raise ConnectionError("Invalid endpoint URL.") from None
 
 
 def derive_service_endpoint(
@@ -30,8 +37,8 @@ def derive_service_endpoint(
     if port is None:
         raise ConnectionError(f"Unknown service endpoint mapping requested: {service}")
 
-    parsed = urlparse(base_endpoint)
+    parsed = split_endpoint(base_endpoint)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ConnectionError(f"Unable to derive endpoint from ONE_XMLRPC: {base_endpoint}")
+        raise ConnectionError("Unable to derive endpoint from ONE_XMLRPC.")
 
     return f"{parsed.scheme}://{parsed.hostname}:{port}"

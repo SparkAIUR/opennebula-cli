@@ -9,11 +9,12 @@ import re
 import ssl
 import xmlrpc.client
 from functools import cached_property
+from http.client import IncompleteRead
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
 from urllib.request import Request
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.sdk.exceptions import (
     ApiError,
     ApiFault,
@@ -42,7 +43,8 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         validation: bool,
     ) -> None:
         super().__init__()
-        self._scheme = urlsplit(endpoint).scheme
+        self._endpoint = endpoint
+        self._scheme = split_endpoint(endpoint).scheme
         self._timeout = timeout
         self._verify_ssl = verify_ssl
         self._cert_dir = cert_dir
@@ -78,9 +80,8 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         request_body: SizedBuffer,
         verbose: bool = False,
     ) -> tuple[Any, ...]:
-        authority = host[0] if isinstance(host, tuple) else host
         url, authorization = _prepare_direct_url(
-            f"{self._scheme}://{authority}{handler}", use_netrc=not self._validation
+            self._endpoint, use_netrc=not self._validation, default_path="/RPC2"
         )
         request = Request(
             url,
@@ -121,7 +122,8 @@ class PyoneTransport:
             kwargs["https_verify"] = verify_ssl
         if cert_dir and "cert_dir" in parameters:
             kwargs["cert_dir"] = cert_dir
-        parsed = urlsplit(endpoint)
+        configured_endpoint = endpoint
+        parsed = split_endpoint(endpoint)
         if parsed.scheme in {"http", "https"}:
             endpoint = parsed.geturl()
 
@@ -129,7 +131,11 @@ class PyoneTransport:
             client = pyone.OneServer(endpoint, protocol="xmlrpc", **kwargs)
             validation = _direct == "validation"
             transport = _DirectXmlRpcTransport(
-                endpoint, timeout, validation or verify_ssl, cert_dir, validation=validation
+                configured_endpoint,
+                timeout,
+                validation or verify_ssl,
+                cert_dir,
+                validation=validation,
             )
             xmlrpc.client.ServerProxy.__init__(client, endpoint, transport=transport)
             return client
@@ -164,7 +170,12 @@ class PyoneTransport:
         """Resolve and invoke a dotted PyONE method."""
 
         try:
-            client = self._restore_client if method == "one.vm.restore" else self._client
+            whole_vm_restore = (
+                method == "one.vm.restore"
+                and len(args) == 4
+                and all(type(selector) is int and selector == -1 for selector in args[2:])
+            )
+            client = self._restore_client if whole_vm_restore else self._client
             target = self._resolve_method(client, method)
             return target(*args)
         except xmlrpc.client.Fault as exc:
@@ -182,6 +193,12 @@ class PyoneTransport:
             if 300 <= exc.code < 400:
                 raise ConnectionError(str(exc), method=method, transport=self.name) from exc
             raise ApiError(str(exc), method=method, transport=self.name) from exc
+        except ConnectionError:
+            raise
+        except IncompleteRead:
+            raise ConnectionError(
+                "Incomplete HTTP response.", method=method, transport=self.name
+            ) from None
         except OSError as exc:
             cause = exc.reason if isinstance(exc, URLError) else exc
             network_error: type[ConnectionError] = ConnectionError

@@ -54,7 +54,7 @@ def build_transport(
         timeout=config.connection.timeout,
         verify_ssl=config.connection.verify_ssl,
         cert_dir=config.connection.cert_dir,
-        _canonical=_direct is not None,
+        _canonical=_direct == "validation",
     )
     selected: OpenNebulaTransport
     if backend == "raw":

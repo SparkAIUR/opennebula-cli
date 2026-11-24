@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.config.models import ResolvedConfig
 from opennebula_cli.sdk.exceptions import ApiError, PolicyError
 from opennebula_cli.sdk.models.common import Ack, ensure_list
@@ -151,9 +152,9 @@ class OneFlowService:
         query: Mapping[str, str] | None = None,
     ) -> object:
         base_url = self._server_url(parsed)
-        target_url = self._build_url(base_url, path, query)
         if self._direct:
-            target_url, _ = _prepare_direct_url(target_url, use_url_auth=False)
+            base_url, _ = _prepare_direct_url(base_url, use_url_auth=False)
+        target_url = self._build_url(base_url, path, query)
         payload = json.dumps(json_body).encode("utf-8") if json_body is not None else None
 
         headers = {
@@ -204,9 +205,9 @@ class OneFlowService:
         if derived:
             return derived.rstrip("/")
         endpoint = self._config.connection.endpoint
-        parsed_endpoint = urlparse(endpoint)
+        parsed_endpoint = split_endpoint(endpoint)
         if parsed_endpoint.scheme not in {"http", "https"} or not parsed_endpoint.hostname:
-            raise ApiError(f"Unable to derive OneFlow endpoint from ONE_XMLRPC: {endpoint}")
+            raise ApiError("Unable to derive OneFlow endpoint from ONE_XMLRPC.")
         return f"{parsed_endpoint.scheme}://{parsed_endpoint.hostname}:2474".rstrip("/")
 
     def _build_url(self, base_url: str, path: str, query: Mapping[str, str] | None) -> str:

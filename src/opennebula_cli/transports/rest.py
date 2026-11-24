@@ -18,6 +18,7 @@ from urllib.request import (
     build_opener,
 )
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.sdk.exceptions import ApiError, AuthError, ConnectionError
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -41,18 +42,37 @@ def _direct_opener(context: ssl.SSLContext | None) -> OpenerDirector:
 
 
 def _prepare_direct_url(
-    url: str, *, use_netrc: bool = False, use_url_auth: bool = True
+    url: str, *, use_netrc: bool = False, use_url_auth: bool = True, default_path: str = ""
 ) -> tuple[str, str | None]:
     import requests  # type: ignore[import-untyped]
 
-    if not use_url_auth:
-        parsed = urlsplit(url)
-        url = parsed._replace(netloc=parsed.netloc.rsplit("@", 1)[-1]).geturl()
-    auth = requests.utils.get_netrc_auth(url) if use_netrc else None
-    prepared = requests.Request(url=url, auth=auth).prepare()
-    parsed = urlsplit(prepared.url)
-    target = parsed._replace(netloc=parsed.netloc.rsplit("@", 1)[-1], fragment="").geturl()
-    return target, prepared.headers.get("Authorization")
+    parsed = split_endpoint(url)
+    authority = parsed.netloc.rsplit("@", 1)[-1]
+    try:
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.port == 0
+            or "\\" in parsed.netloc
+            or parsed.netloc.count("@") > 1
+            or "%" in authority
+            or any(char.isspace() for char in parsed.netloc)
+            or any(ord(char) < 32 or ord(char) == 127 for char in url)
+        ):
+            raise ValueError
+        target = parsed._replace(
+            netloc=authority, path=parsed.path or default_path, fragment=""
+        ).geturl()
+        prepared = requests.Request(url=target).prepare()
+        auth = requests.utils.get_netrc_auth(url) if use_netrc else None
+        if auth is None and use_url_auth:
+            url_auth = requests.utils.get_auth_from_url(url)
+            auth = url_auth if any(url_auth) else None
+        if auth is not None:
+            prepared.prepare_auth(auth)
+    except (ValueError, requests.exceptions.RequestException):
+        raise ConnectionError("Invalid direct endpoint URL.") from None
+    return prepared.url, prepared.headers.get("Authorization")
 
 
 class JsonRestTransport:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from threading import Thread
 from xmlrpc.server import SimpleXMLRPCServer
 
@@ -24,7 +25,9 @@ POOL_XML = f"<VM_POOL>{VM_XML}</VM_POOL>"
 @pytest.fixture
 def opennebula_70_endpoint(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> Iterator[tuple[str, list[tuple[object, ...]]]]:
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     calls: list[tuple[object, ...]] = []

@@ -24,7 +24,9 @@ PyONE uses a direct connection to the configured origin for whole-VM restore
 and named read-only validation. These requests reject redirects. The CLI and
 `onevm` use the restore route for both version negotiation and submission.
 Other PyONE operations retain their standard routing, including configured
-proxies. Raw XML-RPC mutations retain single-submission behavior.
+proxies for literal restore calls with explicit increment or disk selectors.
+Ordinary raw XML-RPC retains native URL authentication and single-submission
+behavior for mutations.
 
 The CLI and SDK make `image restore` unavailable on the 7.0 and 7.4 profiles.
 An omitted increment can select increment zero, and a missing explicit increment

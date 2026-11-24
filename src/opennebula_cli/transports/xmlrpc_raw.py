@@ -8,9 +8,9 @@ import ssl
 import xmlrpc.client
 from http.client import HTTPConnection, HTTPSConnection
 from typing import Any
-from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.sdk.exceptions import (
     ApiError,
     ApiFault,
@@ -70,15 +70,14 @@ class RawXmlRpcTransport:
         _canonical: bool = False,
     ) -> None:
         self._session = session
-        parsed = urlsplit(endpoint)
         headers: tuple[tuple[str, str], ...] = ()
         if _canonical:
             endpoint, authorization = _prepare_direct_url(
-                parsed._replace(path=parsed.path or "/RPC2").geturl()
+                endpoint, default_path="/RPC2"
             )
             if authorization is not None:
                 headers = (("Authorization", authorization),)
-        if parsed.scheme == "https":
+        if split_endpoint(endpoint).scheme == "https":
             context = ssl.create_default_context()
             if cert_dir:
                 context.load_verify_locations(capath=cert_dir)
