@@ -7,8 +7,10 @@ do not constitute validation against a running OpenNebula server.
 from __future__ import annotations
 
 import shutil
+import socket
 import ssl
 import subprocess
+import sys
 from base64 import b64encode
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,6 +23,7 @@ from typer.testing import CliRunner
 
 from opennebula_cli.auth.models import ResolvedAuth
 from opennebula_cli.cli.app import app
+from opennebula_cli.compat.onevm import main as onevm
 from opennebula_cli.config.models import ConnectionSettings, ResolvedConfig
 from opennebula_cli.sdk.client import OneClient
 from opennebula_cli.sdk.exceptions import (
@@ -41,6 +44,13 @@ VM_RESTORE_ERROR = "VM is not in POWEROFF state"
 REST_AUTH = "Basic " + b64encode(b"oneadmin:test-only").decode("ascii")
 FORM_AUTH = "Basic " + b64encode(b"form-user:form-test-only").decode("ascii")
 REPLICATION_INDEX = str(1 << 42)
+DOCUMENTED_READ_CALLS = (
+    ("one.vmpool.infoset", ["7", False]),
+    ("one.vmpool.accounting", [-2, -1, -1]),
+    ("one.vmpool.showback", [-2, -1, -1, -1, -1]),
+    ("one.system.config", []),
+    ("one.zone.raftstatus", []),
+)
 
 
 @pytest.fixture
@@ -77,16 +87,27 @@ def endpoint(
         def do_POST(self) -> None:
             if self._proxy_request():
                 return
-            if self.path in {"/redirect/307", "/redirect/308", "/disconnect", "/sink"}:
+            if self.path in {
+                "/redirect/307", "/redirect/308", "/disconnect", "/sink", "/retry-read"
+            }:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 args, method = loads(body)
                 if self.path.startswith("/redirect/"):
-                    if method == "one.vm.restore":
-                        calls.append(("redirect-source", method, *args))
+                    calls.append(("redirect-source", method, *args))
                     self._redirect(int(self.path.rsplit("/", 1)[1]))
                 else:
                     calls.append((method, *args))
-                    self.close_connection = True
+                    if self.path == "/disconnect" or (
+                        self.path == "/retry-read" and len(calls) == 1
+                    ):
+                        self.close_connection = True
+                    else:
+                        response = self.server._marshaled_dispatch(body)
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/xml")
+                        self.send_header("Content-Length", str(len(response)))
+                        self.end_headers()
+                        self.wfile.write(response)
                 return
             super().do_POST()
 
@@ -132,6 +153,8 @@ def endpoint(
         return [True, version, 0]
 
     server.register_function(server_version, "one.system.version")
+    for method, _ in DOCUMENTED_READ_CALLS:
+        server.register_function(lambda _session, *_args: [True, "read-result", 0], method)
     server.register_function(lambda _session, _vm_id: [True, VM_XML, 0], "one.vm.info")
     server.register_function(
         lambda _session, _filter, _start, _end: [True, f"<IMAGE_POOL>{IMAGE_XML}</IMAGE_POOL>", 0],
@@ -431,6 +454,7 @@ contexts:
 
     assert receipt["context"] == "named"
     assert receipt["mutation_policy"] == "deny"
+    assert calls == []
     for backend in ("pyone", "raw"):
         checks = receipt["backends"][backend]
         assert checks["transport"] == backend
@@ -450,6 +474,8 @@ contexts:
             )
             with pytest.raises((ApiError, ConnectionError), match=str(status)):
                 _validation_client(pinned, backend).server_info()
+            assert calls == [("redirect-source", "one.system.version", "oneadmin:test-only")]
+            calls.clear()
     assert receipt["rest"]["oneflow"]["list"] == ("unavailable" if redirect_flow else "pass")
     oneform_result = (
         {"list": "skipped", "reason": "credentials_not_authorized"}
@@ -471,19 +497,100 @@ def test_pyone_restore_stops_at_the_configured_origin(
     url, _, calls = endpoint
     monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     config = ResolvedConfig(
-        connection=ConnectionSettings(endpoint=f"{url}/redirect/{status}"),
+        connection=ConnectionSettings(endpoint=f"{url}/redirect/{status}", timeout=5),
         auth=ResolvedAuth(
             username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
         ),
     )
-    client = OneClient.from_config(config, backend=backend)
-    with pytest.raises(ConnectionError, match=str(status)):
-        client.vm.run_official("restore", ["7", "18"])
+    previous_timeout = socket.getdefaulttimeout()
+    try:
+        client = OneClient.from_config(config, backend=backend)
+        second_connection = config.connection.model_copy(update={"timeout": 60})
+        OneClient.from_config(config.model_copy(update={"connection": second_connection}))
+        with pytest.raises(ConnectionError, match=str(status)):
+            client.vm.run_official("restore", ["7", "18"])
+        assert socket.getdefaulttimeout() == 60
+    finally:
+        socket.setdefaulttimeout(previous_timeout)
     assert calls == [("redirect-source", "one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)]
 
 
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("wrapper", [False, True], ids=["one", "onevm"])
+def test_cli_vm_restore_rejects_version_redirect_before_the_mutation(
+    runner: CliRunner,
+    ambient_profile: None,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    wrapper: bool,
+    status: int,
+) -> None:
+    url, _, calls = endpoint
+    args = [
+        "--endpoint",
+        f"{url}/redirect/{status}",
+        "--auth",
+        "literal:oneadmin:test-only",
+        "--backend",
+        "pyone" if wrapper else "auto",
+    ]
+    if wrapper:
+        monkeypatch.setattr(sys, "argv", ["onevm", *args, "restore", "7", "18"])
+        with pytest.raises(SystemExit) as exit_info:
+            onevm()
+        assert exit_info.value.code != 0
+        output = capsys.readouterr().err
+    else:
+        result = runner.invoke(app, [*args, "vm", "restore", "7", "18"])
+        assert result.exit_code != 0
+        output = result.output
+    assert str(status) in output
+    assert calls == [("redirect-source", "one.system.version", "oneadmin:test-only")]
+
+
+@pytest.mark.parametrize("method,args", DOCUMENTED_READ_CALLS)
+def test_documented_reads_keep_transport_behavior_without_expanding_policy(
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    args: list[object],
+) -> None:
+    url, _, calls = endpoint
+    monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
+    request = (method, "oneadmin:test-only", *args)
+    for backend in ("pyone", "auto", "raw"):
+        route = "retry-read" if backend == "raw" else "redirect/307"
+        config = ResolvedConfig(
+            connection=ConnectionSettings(endpoint=f"{url}/{route}"),
+            auth=ResolvedAuth(
+                username="oneadmin",
+                secret="test-only",
+                source="test",
+                raw_session="oneadmin:test-only",
+            ),
+        )
+        allowed = OneClient.from_config(config, backend=backend)
+        assert allowed.raw.call(method, args).result == "read-result"
+        if backend == "raw":
+            assert calls == [request, request]
+        else:
+            assert calls == [("redirect-source", *request), request]
+        calls.clear()
+
+        denied = OneClient.from_config(
+            config.model_copy(update={"mutation_policy": "deny"}), backend=backend
+        )
+        with pytest.raises(PolicyError, match="denies mutating method"):
+            denied.raw.call(method, args)
+        assert calls == []
+
+
 def test_validator_preserves_additive_trust_and_rejects_untrusted_https(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runner: CliRunner,
+    ambient_profile: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     openssl = shutil.which("openssl")
     if openssl is None:
@@ -530,6 +637,7 @@ def test_validator_preserves_additive_trust_and_rejects_untrusted_https(
     subprocess.run([openssl, "rehash", str(cert_dir)], check=True, capture_output=True)
     monkeypatch.setattr("requests.certs.where", lambda: str(default_cert))
     monkeypatch.setenv("SSL_CERT_FILE", str(default_cert))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(untrusted_cert))
     monkeypatch.setenv("ONE_CERT_DIR", str(cert_dir))
     monkeypatch.setenv("ONE_DISABLE_SSL_VERIFY", "1")
     monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
@@ -611,11 +719,54 @@ contexts:
                     assert raw.flow.run_official("list", []) == []
                     assert form.request("GET", "drivers") == [{"name": "loopback-driver"}]
                     if cert == extra_cert:
-                        ordinary_config = raw.config.model_copy(update={"mutation_policy": "allow"})
-                        ordinary = OneClient.from_config(ordinary_config, backend="pyone")
-                        assert ordinary.vm.run_official("restore", ["7", "18"]) == Ack(
-                            resource="vm", id=7, action="restore"
+                        ordinary_connection = raw.config.connection.model_copy(
+                            update={"cert_dir": None}
                         )
+                        ordinary_config = raw.config.model_copy(
+                            update={"connection": ordinary_connection, "mutation_policy": "allow"}
+                        )
+                        with monkeypatch.context() as env:
+                            env.setenv("REQUESTS_CA_BUNDLE", str(default_cert))
+                            env.setenv("CURL_CA_BUNDLE", str(extra_cert))
+                            ordinary = OneClient.from_config(ordinary_config, backend="pyone")
+                            with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+                                ordinary.vm.run_official("restore", ["7", "18"])
+
+                            env.setenv("REQUESTS_CA_BUNDLE", str(extra_cert))
+                            env.setenv("CURL_CA_BUNDLE", str(default_cert))
+                            ordinary = OneClient.from_config(ordinary_config, backend="pyone")
+                            assert ordinary.vm.run_official("restore", ["7", "18"]) == Ack(
+                                resource="vm", id=7, action="restore"
+                            )
+                            env.delenv("REQUESTS_CA_BUNDLE")
+                            env.setenv("CURL_CA_BUNDLE", str(cert_dir))
+                            env.delenv("ONE_DISABLE_SSL_VERIFY")
+                            env.delenv("ONE_CERT_DIR")
+                            result = runner.invoke(
+                                app,
+                                [
+                                    "--endpoint",
+                                    url,
+                                    "--auth",
+                                    "literal:oneadmin:test-only",
+                                    "--backend",
+                                    "auto",
+                                    "vm",
+                                    "restore",
+                                    "7",
+                                    "18",
+                                ],
+                            )
+                            assert result.exit_code == 0, result.output
+
+                            env.delenv("CURL_CA_BUNDLE")
+                            ordinary = OneClient.from_config(
+                                raw.config.model_copy(update={"mutation_policy": "allow"}),
+                                backend="pyone",
+                            )
+                            assert ordinary.vm.run_official("restore", ["7", "18"]) == Ack(
+                                resource="vm", id=7, action="restore"
+                            )
                 else:
                     with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
                         pyone.server_info()
@@ -628,4 +779,4 @@ contexts:
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
-    assert restore_calls == [("oneadmin:test-only", 7, 18, -1, -1)]
+    assert restore_calls == [("oneadmin:test-only", 7, 18, -1, -1)] * 3

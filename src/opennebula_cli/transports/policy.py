@@ -4,14 +4,7 @@ from __future__ import annotations
 
 from opennebula_cli.sdk.exceptions import PolicyError
 from opennebula_cli.transports.base import OpenNebulaTransport
-
-
-def is_read_only_method(method: str) -> bool:
-    """Classify known read-only XML-RPC methods conservatively."""
-
-    return method == "one.system.version" or method.endswith(
-        (".info", ".infoextended", ".monitoring")
-    )
+from opennebula_cli.transports.methods import is_read_only_method as is_read_only_method
 
 
 class PolicyTransport:

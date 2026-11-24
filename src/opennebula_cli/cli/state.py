@@ -65,9 +65,15 @@ class AppState:
             )
         return self._config
 
-    def client(self) -> OneClient:
+    def client(self, *, pin_xmlrpc: bool = False) -> OneClient:
         """Construct the SDK client lazily."""
 
+        if pin_xmlrpc:
+            client = OneClient._from_config(
+                self.resolve_config(), backend=self.backend, direct="mutation"
+            )
+            client.server_info()
+            return client
         if self._client is None:
             self._client = OneClient.from_config(self.resolve_config(), backend=self.backend)
             self._client.server_info()

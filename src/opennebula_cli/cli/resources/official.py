@@ -67,12 +67,14 @@ def _make_official_command(family: str, command_name: str) -> Any:
         state = require_state(ctx)
         try:
             args = list(ctx.args)
-            if (family, command_name) == ("image", "restore"):
+            operation = (family, command_name)
+            if operation == ("image", "restore"):
                 reject_image_restore(args)
-            if (family, command_name) == ("vm", "restore"):
+            pin_xmlrpc = operation == ("vm", "restore")
+            if pin_xmlrpc:
                 parse_restore_args(args, family)
-            client = state.client()
-            capability = VERSIONED_CAPABILITIES.get((family, command_name))
+            client = state.client(pin_xmlrpc=True) if pin_xmlrpc else state.client()
+            capability = VERSIONED_CAPABILITIES.get(operation)
             if capability is not None:
                 client.require_capability(capability)
             service: Any = getattr(client, family.replace("-", "_"))

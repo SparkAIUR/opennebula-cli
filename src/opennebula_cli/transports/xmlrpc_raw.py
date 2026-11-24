@@ -17,7 +17,7 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
-from opennebula_cli.transports.policy import is_read_only_method
+from opennebula_cli.transports.methods import uses_read_transport
 
 METHOD_PATTERN = re.compile(r"^one(?:\.[a-z][a-z0-9_]*){2,3}$")
 
@@ -81,7 +81,7 @@ class RawXmlRpcTransport:
     def _invoke(self, method: str, *args: object) -> Any:
         self.validate_method(method)
         try:
-            server = self._server if is_read_only_method(method) else self._single_server
+            server = self._server if uses_read_transport(method) else self._single_server
             target: Any = getattr(server, method)
             response = target(self._session, *args)
             if (

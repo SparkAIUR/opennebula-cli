@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import builtins
 import inspect
+import os
 import re
 import ssl
 import xmlrpc.client
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 from urllib.request import Request
 
@@ -20,16 +21,25 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
-from opennebula_cli.transports.policy import is_read_only_method
+from opennebula_cli.transports.methods import uses_read_transport
 from opennebula_cli.transports.rest import _direct_opener
 
 if TYPE_CHECKING:
     from _typeshed import SizedBuffer
 
 
+DirectPurpose = Literal["validation", "mutation"]
+
+
 class _DirectXmlRpcTransport(xmlrpc.client.Transport):
     def __init__(
-        self, endpoint: str, timeout: float, verify_ssl: bool, cert_dir: str | None
+        self,
+        endpoint: str,
+        timeout: float,
+        verify_ssl: bool,
+        cert_dir: str | None,
+        *,
+        validation: bool,
     ) -> None:
         super().__init__()
         self._scheme = urlsplit(endpoint).scheme
@@ -38,12 +48,20 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         if self._scheme == "https":
             from requests.certs import where  # type: ignore[import-untyped]
 
-            context = ssl.create_default_context()
-            if verify_ssl:
-                context.load_verify_locations(cafile=where(), capath=cert_dir)
+            bundle = None
+            if verify_ssl and not validation:
+                bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
+            if bundle and os.path.isdir(bundle):
+                context = ssl.create_default_context(capath=bundle)
+            elif bundle:
+                context = ssl.create_default_context(cafile=bundle)
             else:
-                context.check_hostname = False
-                context.verify_mode = ssl.CERT_NONE
+                context = ssl.create_default_context()
+                if verify_ssl:
+                    context.load_verify_locations(cafile=where(), capath=cert_dir)
+                else:
+                    context.check_hostname = False
+                    context.verify_mode = ssl.CERT_NONE
         self._opener = _direct_opener(context)
 
     def request(
@@ -78,14 +96,14 @@ class PyoneTransport:
         timeout: float,
         verify_ssl: bool,
         cert_dir: str | None = None,
-        _direct: bool = False,
+        _direct: DirectPurpose | None = None,
     ) -> None:
         try:
             import pyone
         except ImportError as exc:  # pragma: no cover - dependency error is environment-specific
             raise ConnectionError("pyone is not installed.") from exc
 
-        kwargs: dict[str, object] = {"session": session, "timeout": timeout}
+        kwargs: dict[str, object] = {"session": session}
         parameters = inspect.signature(pyone.OneServer).parameters
         if "https_verify" in parameters:
             kwargs["https_verify"] = verify_ssl
@@ -97,11 +115,16 @@ class PyoneTransport:
 
         def direct_client() -> Any:
             client = pyone.OneServer(endpoint, protocol="xmlrpc", **kwargs)
-            transport = _DirectXmlRpcTransport(endpoint, timeout, _direct or verify_ssl, cert_dir)
+            validation = _direct == "validation"
+            transport = _DirectXmlRpcTransport(
+                endpoint, timeout, validation or verify_ssl, cert_dir, validation=validation
+            )
             xmlrpc.client.ServerProxy.__init__(client, endpoint, transport=transport)
             return client
 
-        self._client = direct_client() if _direct else pyone.OneServer(endpoint, **kwargs)
+        self._client = (
+            direct_client() if _direct else pyone.OneServer(endpoint, timeout=timeout, **kwargs)
+        )
         self._mutation_client_factory = (
             direct_client
             if not _direct and isinstance(self._client, xmlrpc.client.ServerProxy)
@@ -131,7 +154,7 @@ class PyoneTransport:
         """Resolve and invoke a dotted PyONE method."""
 
         try:
-            client = self._client if is_read_only_method(method) else self._mutation_client
+            client = self._client if uses_read_transport(method) else self._mutation_client
             target = self._resolve_method(client, method)
             return target(*args)
         except xmlrpc.client.Fault as exc:

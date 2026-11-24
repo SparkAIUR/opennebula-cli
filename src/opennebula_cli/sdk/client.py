@@ -38,13 +38,13 @@ from opennebula_cli.services import (
 )
 from opennebula_cli.transports.base import OpenNebulaTransport
 from opennebula_cli.transports.policy import PolicyTransport
-from opennebula_cli.transports.pyone_adapter import PyoneTransport
+from opennebula_cli.transports.pyone_adapter import DirectPurpose, PyoneTransport
 from opennebula_cli.transports.routing import RoutingTransport
 from opennebula_cli.transports.xmlrpc_raw import RawXmlRpcTransport
 
 
 def build_transport(
-    config: ResolvedConfig, *, backend: str = "auto", _direct: bool = False
+    config: ResolvedConfig, *, backend: str = "auto", _direct: DirectPurpose | None = None
 ) -> OpenNebulaTransport:
     """Construct the selected transport backend."""
 
@@ -124,10 +124,12 @@ class OneClient:
     def from_config(cls, config: ResolvedConfig, *, backend: str = "auto") -> OneClient:
         """Build a client from a fully resolved configuration object."""
 
-        return cls._from_config(config, backend=backend, direct=False)
+        return cls._from_config(config, backend=backend, direct=None)
 
     @classmethod
-    def _from_config(cls, config: ResolvedConfig, *, backend: str, direct: bool) -> OneClient:
+    def _from_config(
+        cls, config: ResolvedConfig, *, backend: str, direct: DirectPurpose | None
+    ) -> OneClient:
         transport = build_transport(config, backend=backend, _direct=direct)
         return cls(
             config=config,
@@ -142,7 +144,7 @@ class OneClient:
             user=UserService(transport),
             group=GroupService(transport),
             acl=AclService(transport),
-            flow=OneFlowService(config, _direct=direct),
+            flow=OneFlowService(config, _direct=direct == "validation"),
             gate=OneGateService(transport),
             marketapp=MarketappService(transport),
             db=DbService(),

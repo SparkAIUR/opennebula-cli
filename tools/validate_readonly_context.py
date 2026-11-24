@@ -34,7 +34,7 @@ def _config(context: str) -> ResolvedConfig:
 def _validation_client(config: ResolvedConfig, backend: str) -> OneClient:
     connection = config.connection.model_copy(update={"verify_ssl": True})
     return OneClient._from_config(
-        config.model_copy(update={"connection": connection}), backend=backend, direct=True
+        config.model_copy(update={"connection": connection}), backend=backend, direct="validation"
     )
 
 
