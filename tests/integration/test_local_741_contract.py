@@ -963,13 +963,14 @@ def test_documented_reads_keep_transport_behavior_without_expanding_policy(
 
 
 def _make_loopback_cert(
-    cert: Path, key: Path, tmp_path: Path, *, subject_alt_name: str = "IP:127.0.0.1"
+    cert: Path, key: Path, tmp_path: Path, *, subject_alt_name: str | None = "IP:127.0.0.1"
 ) -> None:
     openssl = shutil.which("openssl")
     if openssl is None:
         pytest.skip("openssl is required to generate loopback test certificates")
     openssl_config = tmp_path / "openssl.cnf"
     openssl_config.write_text("[req]\ndistinguished_name = dn\n[dn]\n", encoding="utf-8")
+    san_args = ["-addext", f"subjectAltName={subject_alt_name}"] if subject_alt_name else []
     subprocess.run(
         [
             openssl,
@@ -984,8 +985,7 @@ def _make_loopback_cert(
             "1",
             "-subj",
             f"/CN={cert.stem}",
-            "-addext",
-            f"subjectAltName={subject_alt_name}",
+            *san_args,
             "-addext",
             "basicConstraints=critical,CA:TRUE",
             "-keyout",
@@ -998,17 +998,20 @@ def _make_loopback_cert(
     )
 
 
-@pytest.mark.parametrize("certificate_name", ["cloud.test", "other.test"])
-def test_pinned_pyone_verifies_absolute_dns_tls_identity(
-    certificate_name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("dns_name", ["cloud.test", "cloud.test."], ids=["ordinary", "absolute"])
+@pytest.mark.parametrize(
+    "subject_alt_name", ["DNS:cloud.test", "DNS:other.test", None],
+    ids=["matching-san", "mismatched-san", "cn-only"],
+)
+def test_pinned_pyone_requires_matching_san(
+    dns_name: str, subject_alt_name: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cert, key = tmp_path / "gateway.pem", tmp_path / "gateway.key"
-    _make_loopback_cert(cert, key, tmp_path, subject_alt_name=f"DNS:{certificate_name}")
+    cert, key = tmp_path / "cloud.test.pem", tmp_path / "gateway.key"
+    _make_loopback_cert(cert, key, tmp_path, subject_alt_name=subject_alt_name)
     monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
     monkeypatch.setenv("SSL_CERT_FILE", str(cert))
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(cert))
-    absolute_name = "cloud.test."
     lookups: list[str] = []
     tls_names: list[str | None] = []
     requests: list[tuple[str, str]] = []
@@ -1016,7 +1019,7 @@ def test_pinned_pyone_verifies_absolute_dns_tls_identity(
 
     def resolve(host: str, port: int, *args: int, **kwargs: int) -> object:
         lookups.append(host)
-        if host != absolute_name:
+        if host != dns_name:
             raise socket.gaierror(socket.EAI_NONAME, f"Unexpected test hostname: {host}")
         return getaddrinfo("127.0.0.1", port, *args, **kwargs)
 
@@ -1035,7 +1038,7 @@ def test_pinned_pyone_verifies_absolute_dns_tls_identity(
         tls.load_cert_chain(cert, key)
         tls.sni_callback = record_sni
         server.socket = tls.wrap_socket(server.socket, server_side=True)
-        authority = f"{absolute_name}:{server.server_address[1]}"
+        authority = f"{dns_name}:{server.server_address[1]}"
         config = ResolvedConfig(
             connection=ConnectionSettings(endpoint=f"https://{authority}/RPC2"),
             auth=ResolvedAuth(
@@ -1051,7 +1054,7 @@ def test_pinned_pyone_verifies_absolute_dns_tls_identity(
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         try:
-            if certificate_name == "cloud.test":
+            if subject_alt_name == "DNS:cloud.test":
                 assert validator.server_info().version == "7.4.2"
                 assert client.vm.run_official("restore", ["7", "18"]) == Ack(
                     resource="vm", id=7, action="restore"
@@ -1065,9 +1068,9 @@ def test_pinned_pyone_verifies_absolute_dns_tls_identity(
             server.shutdown()
             thread.join(timeout=5)
 
-    assert lookups == [absolute_name, absolute_name]
+    assert lookups == [dns_name, dns_name]
     assert tls_names == ["cloud.test", "cloud.test"]
-    assert requests == ([(authority, "/RPC2")] * 2 if certificate_name == "cloud.test" else [])
+    assert requests == ([(authority, "/RPC2")] * 2 if subject_alt_name == "DNS:cloud.test" else [])
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])

@@ -87,14 +87,16 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         if self._validation:
             context = ssl.create_default_context()
             context.load_verify_locations(cafile=where(), capath=self._cert_dir)
-            return context
-
-        bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
-        if bundle:
-            if os.path.isdir(bundle):
-                return ssl.create_default_context(capath=bundle)
-            return ssl.create_default_context(cafile=bundle)
-        return ssl.create_default_context(cafile=where(), capath=self._cert_dir)
+        else:
+            bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
+            if not bundle:
+                context = ssl.create_default_context(cafile=where(), capath=self._cert_dir)
+            elif os.path.isdir(bundle):
+                context = ssl.create_default_context(capath=bundle)
+            else:
+                context = ssl.create_default_context(cafile=bundle)
+        context.hostname_checks_common_name = False
+        return context
 
     def request(
         self,
