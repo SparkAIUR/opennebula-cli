@@ -192,8 +192,9 @@ def endpoint(
             payloads = {
                 "/service": b'{"DOCUMENT_POOL": {}}',
                 "/gateway/%6Frigin/service": b'{"DOCUMENT_POOL": {}}',
-                "/gateway/%6Frigin/service?route=blue%2F": b'{"DOCUMENT_POOL": {}}',
-                "/gateway/%6Frigin/service?route=blue-ops&empty=": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/%6Frigin/service?": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/%6Frigin/service?route=blue/": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/%6Frigin/service?route=blue%2Dops&empty=": b'{"DOCUMENT_POOL": {}}',
                 "/sink": b'{"DOCUMENT_POOL": {}}',
             }
             payload = payloads.get(self.path)
@@ -706,7 +707,7 @@ contexts:
     assert receipt["context"] == "named"
     assert receipt["mutation_policy"] == "deny"
     flow_call = (
-        "flow-origin", urlsplit(url).netloc, REST_AUTH, "/gateway/%6Frigin/service?route=blue%2F"
+        "flow-origin", urlsplit(url).netloc, REST_AUTH, "/gateway/%6Frigin/service?route=blue/"
     )
     assert calls == ([] if redirect_flow else [flow_call])
     calls.clear()
@@ -1019,9 +1020,10 @@ def loopback_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     "flow_suffix,flow_target",
     [
         ("/gateway/%6Frigin", "/gateway/%6Frigin/service"),
+        ("/gateway/%6Frigin?#operator-note", "/gateway/%6Frigin/service?"),
         (
             "/gateway/%6Frigin///?route=blue%2Dops&empty=#operator-note/",
-            "/gateway/%6Frigin/service?route=blue-ops&empty=",
+            "/gateway/%6Frigin/service?route=blue%2Dops&empty=",
         ),
     ],
 )

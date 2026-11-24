@@ -127,6 +127,7 @@ def merge_runtime_config(
     verbose: int,
     debug: bool,
     allow_service_env_overrides: bool = True,
+    preserve_oneflow_endpoint: bool = False,
 ) -> ResolvedConfig:
     """Merge CLI, profile, env, and defaults into a resolved config."""
 
@@ -197,22 +198,25 @@ def merge_runtime_config(
     oneform_url = os.getenv("ONEFORM_URL") if allow_service_env_overrides else None
     if oneform_url:
         context_service_endpoints["oneform"] = oneform_url
+    service_endpoints = {
+        service: (
+            context_service_endpoints[service].rstrip("/")
+            if service == "oneform"
+            else derive_service_endpoint(
+                str(endpoint), service=service, explicit=context_service_endpoints.get(service)
+            )
+        )
+        for service in SERVICE_PORTS
+        if service != "oneform" or service in context_service_endpoints
+    }
+    if preserve_oneflow_endpoint and (oneflow_endpoint := context_service_endpoints.get("oneflow")):
+        service_endpoints["oneflow"] = oneflow_endpoint
     connection = ConnectionSettings(
         endpoint=str(endpoint),
         timeout=float(cast(float | str, timeout_value)),
         verify_ssl=bool(verify_ssl),
         cert_dir=str(cert_dir) if cert_dir else None,
-        service_endpoints={
-            service: (
-                context_service_endpoints[service].rstrip("/")
-                if service == "oneform"
-                else derive_service_endpoint(
-                    str(endpoint), service=service, explicit=context_service_endpoints.get(service)
-                )
-            )
-            for service in SERVICE_PORTS
-            if service != "oneform" or service in context_service_endpoints
-        },
+        service_endpoints=service_endpoints,
         service_config=context_config,
     )
     return ResolvedConfig(

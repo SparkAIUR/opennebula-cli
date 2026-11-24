@@ -28,6 +28,7 @@ def _config(context: str) -> ResolvedConfig:
         verbose=0,
         debug=False,
         allow_service_env_overrides=False,
+        preserve_oneflow_endpoint=True,
     ).model_copy(update={"mutation_policy": "deny"})
 
 

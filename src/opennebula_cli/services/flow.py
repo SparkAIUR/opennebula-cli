@@ -200,11 +200,10 @@ class OneFlowService:
     def _server_url(self, parsed: object) -> str:
         options = getattr(parsed, "options", {})
         explicit = options.get("server") or options.get("s")
-        if explicit:
-            return str(explicit)
-        derived = self._config.connection.service_endpoints.get("oneflow")
-        if derived:
-            return derived
+        configured = explicit or self._config.connection.service_endpoints.get("oneflow")
+        if configured:
+            base_url = str(configured)
+            return base_url if self._direct else base_url.rstrip("/")
         endpoint = self._config.connection.endpoint
         parsed_endpoint = split_endpoint(endpoint)
         if parsed_endpoint.scheme not in {"http", "https"} or not parsed_endpoint.hostname:
@@ -212,18 +211,27 @@ class OneFlowService:
         return f"{parsed_endpoint.scheme}://{parsed_endpoint.hostname}:2474"
 
     def _build_url(self, base_url: str, path: str, query: Mapping[str, str] | None) -> str:
-        parsed = split_endpoint(base_url)
         if self._direct:
             canonical, _ = _prepare_direct_url(base_url, use_url_auth=False)
-            parsed = parsed._replace(netloc=split_endpoint(canonical).netloc)
+            parsed_base = split_endpoint(base_url)
+            target = parsed_base._replace(
+                netloc=split_endpoint(canonical).netloc,
+                path=f"{parsed_base.path.rstrip('/')}/{path.lstrip('/')}",
+                query="",
+                fragment="",
+            ).geturl()
+            raw_query = parsed_base.query
+            if query:
+                raw_query = "&".join(filter(None, (raw_query, urlencode(query, doseq=True))))
+            if raw_query or "?" in base_url.partition("#")[0]:
+                return f"{target}?{raw_query}"
+            return target
+
+        parsed = urlparse(f"{base_url.rstrip('/')}/{path.lstrip('/')}")
         items = list(parse_qsl(parsed.query, keep_blank_values=True))
         if query:
             items.extend((str(key), str(value)) for key, value in query.items())
-        return parsed._replace(
-            path=f"{parsed.path.rstrip('/')}/{path.lstrip('/')}",
-            query=urlencode(items, doseq=True),
-            fragment="",
-        ).geturl()
+        return parsed._replace(query=urlencode(items, doseq=True)).geturl()
 
     def _basic_auth_token(self) -> str:
         raw = f"{self._config.auth.username}:{self._config.auth.secret}".encode()
