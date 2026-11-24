@@ -80,12 +80,20 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         verbose: bool = False,
     ) -> tuple[Any, ...]:
         hostname, headers, _ = self.get_host_info(host)
+        url = f"{self._scheme}://{hostname}{handler}"
         request = Request(
-            f"{self._scheme}://{hostname}{handler}",
+            url,
             data=bytes(request_body),
             headers={"Content-Type": "text/xml", **dict(headers)},
             method="POST",
         )
+        if not self._validation:
+            import requests  # type: ignore[import-untyped]
+
+            auth = requests.utils.get_netrc_auth(url)
+            if auth is not None:
+                prepared = requests.Request(url=url, auth=auth).prepare()
+                request.add_header("Authorization", prepared.headers["Authorization"])
         with _direct_opener(self._ssl_context()).open(request, timeout=self._timeout) as response:
             parser, unmarshaller = self.getparser()
             parser.feed(response.read())
@@ -175,8 +183,11 @@ class PyoneTransport:
             ) from exc
         except HTTPError as exc:
             exc.close()
-            error_type = AuthError if exc.code == 401 else ConnectionError
-            raise error_type(str(exc), method=method, transport=self.name) from exc
+            if exc.code == 401:
+                raise AuthError(str(exc), method=method, transport=self.name) from exc
+            if 300 <= exc.code < 400:
+                raise ConnectionError(str(exc), method=method, transport=self.name) from exc
+            raise ApiError(str(exc), method=method, transport=self.name) from exc
         except OSError as exc:
             cause = exc.reason if isinstance(exc, URLError) else exc
             network_error: type[ConnectionError] = ConnectionError
