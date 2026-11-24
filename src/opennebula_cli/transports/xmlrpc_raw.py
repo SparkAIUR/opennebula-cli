@@ -88,17 +88,18 @@ class RawXmlRpcTransport:
         self._session = session
         headers: tuple[tuple[str, str], ...] = ()
         if _canonical:
-            canonical_endpoint, _ = _prepare_direct_url(
-                endpoint, default_path="/RPC2", use_url_auth=False
-            )
+            canonical_endpoint, _ = _prepare_direct_url(endpoint, use_url_auth=False)
+            original = split_endpoint(endpoint)
             try:
                 _, native_headers, _ = xmlrpc.client.Transport().get_host_info(
-                    split_endpoint(endpoint).netloc
+                    original.netloc
                 )
             except UnicodeError:
                 raise ConnectionError("Invalid direct endpoint URL.") from None
             headers = tuple(native_headers)
-            endpoint = canonical_endpoint
+            endpoint = split_endpoint(canonical_endpoint)._replace(
+                path=original.path, query=original.query
+            ).geturl()
         if split_endpoint(endpoint).scheme == "https":
             context = ssl.create_default_context()
             if cert_dir:
@@ -162,6 +163,10 @@ class RawXmlRpcTransport:
             return response
         except ApiError:
             raise
+        except xmlrpc.client.ProtocolError as exc:
+            raise ApiError(
+                f"XML-RPC HTTP error {exc.errcode}.", method=method, transport=self.name
+            ) from None
         except xmlrpc.client.Fault as exc:
             raise ApiFault(
                 str(exc),

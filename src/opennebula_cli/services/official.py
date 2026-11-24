@@ -157,12 +157,15 @@ def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
 
     if family == "image" and len(parsed.positionals) > 1:
         raise ApiError("Usage: image restore <imageid>")
-    if family == "vm" and len(parsed.positionals) != 2:
-        raise ApiError("Usage: vm restore <vmid> <imageid>")
+    if family == "vm":
+        if len(parsed.positionals) != 2:
+            raise ApiError("Usage: vm restore <vmid> <imageid>")
+        _validate_restore_id(parsed.positionals[0], "VM ID")
+        _validate_restore_id(parsed.positionals[1], "image ID")
     return parsed
 
 
-def _restore_id(value: str, label: str) -> int:
+def _validate_restore_id(value: str, label: str) -> None:
     maximum = 2**31 - 1
     message = f"Restore {label} must be an integer from 0 to {maximum}."
     try:
@@ -171,7 +174,6 @@ def _restore_id(value: str, label: str) -> int:
         raise ApiError(message) from exc
     if not 0 <= identifier <= maximum or not re.fullmatch(r"[+-]?[0-9]+", value):
         raise ApiError(message)
-    return identifier
 
 
 def reject_image_restore(argv: list[str]) -> Never:
@@ -569,8 +571,7 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
         transport.call(f"{prefix}.backupmode", vm_id, positionals[1].upper())
         return _ack("vm", vm_id, verb)
     if verb == "restore":
-        vm_id = _restore_id(parsed.positionals[0], "VM ID")
-        image_id = _restore_id(parsed.positionals[1], "image ID")
+        vm_id, image_id = map(int, parsed.positionals)
         transport.call(f"{prefix}.restore", vm_id, image_id, -1, -1)
         return _ack("vm", vm_id, verb)
     if verb == "disk-resize":

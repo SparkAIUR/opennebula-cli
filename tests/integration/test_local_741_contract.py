@@ -100,10 +100,11 @@ def endpoint(
         def do_POST(self) -> None:
             if self._proxy_request():
                 return
+            path = urlsplit(self.path).path
             if self.path == "/gateway/netrc" and self.requestline.split()[1] != self.path:
                 self.send_error(404)
                 return
-            if self.path in {
+            if path in {
                 "/redirect/307",
                 "/redirect/308",
                 "/disconnect",
@@ -114,6 +115,7 @@ def endpoint(
                 "/gateway/500",
                 "/gateway/netrc",
                 "/gateway/origin",
+                "/gateway/%6Frigin",
             }:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 args, method = loads(body)
@@ -122,13 +124,20 @@ def endpoint(
                     self._redirect(int(self.path.rsplit("/", 1)[1]))
                 elif self.path in {"/gateway/401", "/gateway/500"}:
                     calls.append((method, *args))
-                    self.send_error(int(self.path.rsplit("/", 1)[1]))
+                    self.send_response(int(self.path.rsplit("/", 1)[1]))
+                    self.send_header("X-Fixture-Gateway", "fixture-response-secret")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                 else:
                     authorization = self.headers.get("Authorization")
                     if self.path == "/gateway/netrc":
                         calls.append((method, authorization, *args))
-                    elif self.path == "/gateway/origin":
-                        calls.append(("origin", self.headers["Host"], authorization, method, *args))
+                    elif path in {"/gateway/origin", "/gateway/%6Frigin"}:
+                        request_target = self.requestline.split()[1]
+                        calls.append(
+                            ("origin", self.headers["Host"], authorization,
+                             request_target, method, *args)
+                        )
                     else:
                         calls.append((method, *args))
                     if self.path == "/gateway/netrc" and authorization != GATEWAY_AUTH:
@@ -440,6 +449,51 @@ def test_cli_restore_refusals_before_any_rpc(
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    "args,label",
+    [
+        (["typo", "18"], "VM ID"),
+        (["2147483648", "18"], "VM ID"),
+        (["7", "1.8"], "image ID"),
+        (["7", "2147483648"], "image ID"),
+    ],
+)
+def test_vm_restore_validates_ids_before_negotiation(
+    runner: CliRunner,
+    ambient_profile: None,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: list[str],
+    label: str,
+) -> None:
+    url, _, calls = endpoint
+    gateway_url = f"{url}/disconnect"
+    options = [
+        "--endpoint", gateway_url, "--auth", "literal:oneadmin:test-only", "--backend", "raw",
+    ]
+    message = f"Restore {label} must be an integer from 0 to 2147483647."
+    result = runner.invoke(app, [*options, "vm", "restore", *args])
+    assert result.exit_code == 12, result.output
+    assert message in result.output
+
+    monkeypatch.setattr(sys, "argv", ["onevm", *options, "restore", *args])
+    with pytest.raises(SystemExit) as exit_info:
+        onevm()
+    assert exit_info.value.code == 12
+    assert message in capsys.readouterr().err
+
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=gateway_url),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    with pytest.raises(ApiError, match=message):
+        OneClient.from_config(config, backend="raw").vm.run_official("restore", args)
+    assert calls == []
+
+
 @pytest.mark.parametrize("literal", [False, True], ids=["typed", "literal"])
 def test_raw_restore_is_submitted_once_after_response_connection_closes(
     endpoint: tuple[str, str, list[tuple[object, ...]]], literal: bool
@@ -707,6 +761,62 @@ def test_pinned_pyone_reports_gateway_errors(
     ]
 
 
+@pytest.mark.parametrize(
+    "backend,status,error,exit_code",
+    [
+        ("raw", 401, ApiError, 12),
+        ("raw", 500, ApiError, 12),
+        ("pyone", 401, AuthError, 10),
+        ("pyone", 500, ApiError, 12),
+    ],
+)
+def test_native_xmlrpc_gateway_errors_redact_credentials(
+    runner: CliRunner,
+    ambient_profile: None,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    backend: str,
+    status: int,
+    error: type[Exception],
+    exit_code: int,
+) -> None:
+    url, _, calls = endpoint
+    gateway = url.replace("://", "://fixture-user:fixture-password@", 1)
+    gateway_url = f"{gateway}/gateway/{status}"
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=gateway_url),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    client = OneClient.from_config(config, backend=backend)
+    with pytest.raises(error, match=str(status)) as read_failure:
+        client.server_info()
+    with pytest.raises(error, match=str(status)) as mutation_failure:
+        client.raw.call("one.image.delete", [7])
+
+    options = [
+        "--endpoint", gateway_url, "--auth", "literal:oneadmin:test-only", "--backend", backend,
+    ]
+    output = []
+    for mode in ("table", "json"):
+        result = runner.invoke(app, [*options, "--output", mode, "vm", "show", "7"])
+        assert result.exit_code == exit_code, result.output
+        assert str(status) in result.output
+        output.append(result.output)
+    for failure in (read_failure, mutation_failure):
+        assert failure.value.__cause__ is None
+        output.append("".join(format_exception(failure.value)))
+    for text in output:
+        for secret in ("fixture-user", "fixture-password", "fixture-response-secret", "/gateway/"):
+            assert secret not in text
+    assert calls == [
+        ("one.system.version", "oneadmin:test-only"),
+        ("one.image.delete", "oneadmin:test-only", 7),
+        ("one.system.version", "oneadmin:test-only"),
+        ("one.system.version", "oneadmin:test-only"),
+    ]
+
+
 def test_pinned_pyone_uses_netrc_only_for_ordinary_requests(
     runner: CliRunner,
     ambient_profile: None,
@@ -808,10 +918,12 @@ def test_pinned_clients_share_origin_with_backend_native_auth(
 ) -> None:
     url, version, calls = endpoint
     port = urlsplit(url).port
-    gateway_url = f"http://url-user:p%C3%A9@faß.test:{port}/gateway/origin"
+    gateway = f"http://url-user:p%C3%A9@faß.test:{port}"
+    native_target = "/gateway/%6Frigin?route=blue%2Dops"
+    gateway_url = f"{gateway}{native_target}"
     config = ResolvedConfig(
         connection=ConnectionSettings(
-            endpoint=gateway_url, service_endpoints={"oneflow": gateway_url}
+            endpoint=gateway_url, service_endpoints={"oneflow": f"{gateway}/gateway/origin"}
         ),
         auth=ResolvedAuth(
             username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
@@ -827,13 +939,14 @@ def test_pinned_clients_share_origin_with_backend_native_auth(
     assert _validation_client(config, "raw").flow.run_official("list", []) == []
 
     authority = f"{IDNA_HOST}:{port}"
+    pyone_target = "/gateway/origin?route=blue-ops"
     version_request = ("one.system.version", "oneadmin:test-only")
     restore = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
     assert calls == [
-        ("origin", authority, PYONE_URL_AUTH, *restore),
+        ("origin", authority, PYONE_URL_AUTH, pyone_target, *restore),
         restore,
-        ("origin", authority, PYONE_URL_AUTH, *version_request),
-        ("origin", authority, RAW_URL_AUTH, *version_request),
+        ("origin", authority, PYONE_URL_AUTH, pyone_target, *version_request),
+        ("origin", authority, RAW_URL_AUTH, native_target, *version_request),
         ("flow-origin", authority, REST_AUTH),
     ]
 
@@ -922,9 +1035,10 @@ def test_raw_restore_entrypoints_preserve_native_url_auth(
         onevm()
     assert exit_info.value.code == 0
 
-    version = ("origin", authority, RAW_URL_AUTH, "one.system.version", "oneadmin:test-only")
+    gateway_request = ("origin", authority, RAW_URL_AUTH, "/gateway/origin")
+    version = (*gateway_request, "one.system.version", "oneadmin:test-only")
     restore = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
-    submission = ("origin", authority, RAW_URL_AUTH, *restore)
+    submission = (*gateway_request, *restore)
     assert calls == [
         submission, restore,
         version, submission, restore,

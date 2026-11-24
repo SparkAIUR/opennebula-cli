@@ -211,6 +211,11 @@ class PyoneTransport:
             client = self._restore_client if whole_vm_restore else self._client
             target = self._resolve_method(client, method)
             return target(*args)
+        except xmlrpc.client.ProtocolError as exc:
+            error_type = AuthError if exc.errcode in {401, 407} else ApiError
+            raise error_type(
+                f"XML-RPC HTTP error {exc.errcode}.", method=method, transport=self.name
+            ) from None
         except xmlrpc.client.Fault as exc:
             raise ApiFault(
                 str(exc),

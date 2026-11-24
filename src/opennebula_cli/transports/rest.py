@@ -52,7 +52,6 @@ def _prepare_direct_url(
     *,
     use_netrc: bool = False,
     use_url_auth: bool = True,
-    default_path: str = "",
     request_target: str | None = None,
 ) -> tuple[str, str | None]:
     import requests  # type: ignore[import-untyped]
@@ -74,9 +73,7 @@ def _prepare_direct_url(
         if request_target is not None:
             rpc_target = urlsplit(f"/{request_target.lstrip('/')}")
             parsed = parsed._replace(path=rpc_target.path, query=rpc_target.query)
-        target = parsed._replace(
-            netloc=authority, path=parsed.path or default_path, fragment=""
-        ).geturl()
+        target = parsed._replace(netloc=authority, fragment="").geturl()
         prepared = requests.Request(url=target).prepare()
         auth = requests.utils.get_netrc_auth(url) if use_netrc else None
         if auth is None and use_url_auth:
