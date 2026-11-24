@@ -31,7 +31,7 @@ def derive_service_endpoint(
     """Return endpoint for a named service using override or default port substitution."""
 
     if explicit:
-        return explicit.rstrip("/")
+        return explicit if service == "oneflow" else explicit.rstrip("/")
 
     port = SERVICE_PORTS.get(service)
     if port is None:

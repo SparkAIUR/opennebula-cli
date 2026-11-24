@@ -7,7 +7,7 @@ import ssl
 from base64 import b64encode
 from collections.abc import Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from opennebula_cli.config.endpoints import split_endpoint
@@ -201,28 +201,29 @@ class OneFlowService:
         options = getattr(parsed, "options", {})
         explicit = options.get("server") or options.get("s")
         if explicit:
-            return str(explicit).rstrip("/")
+            return str(explicit)
         derived = self._config.connection.service_endpoints.get("oneflow")
         if derived:
-            return derived.rstrip("/")
+            return derived
         endpoint = self._config.connection.endpoint
         parsed_endpoint = split_endpoint(endpoint)
         if parsed_endpoint.scheme not in {"http", "https"} or not parsed_endpoint.hostname:
             raise ApiError("Unable to derive OneFlow endpoint from ONE_XMLRPC.")
-        return f"{parsed_endpoint.scheme}://{parsed_endpoint.hostname}:2474".rstrip("/")
+        return f"{parsed_endpoint.scheme}://{parsed_endpoint.hostname}:2474"
 
     def _build_url(self, base_url: str, path: str, query: Mapping[str, str] | None) -> str:
-        target = f"{base_url.rstrip('/')}/{path.lstrip('/')}"
+        parsed = split_endpoint(base_url)
         if self._direct:
             canonical, _ = _prepare_direct_url(base_url, use_url_auth=False)
-            parsed = urlparse(target)._replace(netloc=split_endpoint(canonical).netloc, fragment="")
-        else:
-            parsed = urlparse(target)
+            parsed = parsed._replace(netloc=split_endpoint(canonical).netloc)
         items = list(parse_qsl(parsed.query, keep_blank_values=True))
         if query:
             items.extend((str(key), str(value)) for key, value in query.items())
-        final: ParseResult = parsed._replace(query=urlencode(items, doseq=True))
-        return urlunparse(final)
+        return parsed._replace(
+            path=f"{parsed.path.rstrip('/')}/{path.lstrip('/')}",
+            query=urlencode(items, doseq=True),
+            fragment="",
+        ).geturl()
 
     def _basic_auth_token(self) -> str:
         raw = f"{self._config.auth.username}:{self._config.auth.secret}".encode()

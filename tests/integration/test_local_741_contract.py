@@ -179,7 +179,7 @@ def endpoint(
                 calls.append(("rest-redirect", self.headers.get("Authorization")))
             if self.path.startswith("/oneform/"):
                 calls.append(("oneform-request", self.headers.get("Authorization")))
-            if self.path == "/gateway/%6Frigin/service":
+            if urlsplit(self.path).path == "/gateway/%6Frigin/service":
                 calls.append(
                     (
                         "flow-origin", self.headers["Host"], self.headers.get("Authorization"),
@@ -192,6 +192,8 @@ def endpoint(
             payloads = {
                 "/service": b'{"DOCUMENT_POOL": {}}',
                 "/gateway/%6Frigin/service": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/%6Frigin/service?route=blue%2F": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/%6Frigin/service?route=blue-ops&empty=": b'{"DOCUMENT_POOL": {}}',
                 "/sink": b'{"DOCUMENT_POOL": {}}',
             }
             payload = payloads.get(self.path)
@@ -673,6 +675,7 @@ def test_readonly_validation_uses_named_context_for_rpc_and_rest(
     url, version, calls = endpoint
     oneform_url = url.replace("127.0.0.1", "localhost") + "/oneform"
     oneform_entry = f"      oneform: {oneform_url}\n" if oneform_configured else ""
+    flow_suffix = "/redirect" if redirect_flow else "/gateway/%6Frigin/?route=blue/"
     auth = tmp_path / "auth.yaml"
     auth.write_text(
         f"""current_context: ambient
@@ -680,7 +683,7 @@ contexts:
   - name: named
     endpoint: {url}
     endpoints:
-      oneflow: {url}{'/redirect' if redirect_flow else ''}
+      oneflow: {url}{flow_suffix}
 {oneform_entry}    auth:
       username: oneadmin
       password: test-only
@@ -702,7 +705,11 @@ contexts:
 
     assert receipt["context"] == "named"
     assert receipt["mutation_policy"] == "deny"
-    assert calls == []
+    flow_call = (
+        "flow-origin", urlsplit(url).netloc, REST_AUTH, "/gateway/%6Frigin/service?route=blue%2F"
+    )
+    assert calls == ([] if redirect_flow else [flow_call])
+    calls.clear()
     for backend in ("pyone", "raw"):
         checks = receipt["backends"][backend]
         assert checks["transport"] == backend
@@ -1008,9 +1015,21 @@ def loopback_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
 
 
+@pytest.mark.parametrize(
+    "flow_suffix,flow_target",
+    [
+        ("/gateway/%6Frigin", "/gateway/%6Frigin/service"),
+        (
+            "/gateway/%6Frigin///?route=blue%2Dops&empty=#operator-note/",
+            "/gateway/%6Frigin/service?route=blue-ops&empty=",
+        ),
+    ],
+)
 def test_pinned_clients_share_origin_with_backend_native_auth(
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     loopback_dns: None,
+    flow_suffix: str,
+    flow_target: str,
 ) -> None:
     url, version, calls = endpoint
     port = urlsplit(url).port
@@ -1019,7 +1038,7 @@ def test_pinned_clients_share_origin_with_backend_native_auth(
     gateway_url = f"{gateway}{native_target}"
     config = ResolvedConfig(
         connection=ConnectionSettings(
-            endpoint=gateway_url, service_endpoints={"oneflow": f"{gateway}/gateway/%6Frigin"}
+            endpoint=gateway_url, service_endpoints={"oneflow": f"{gateway}{flow_suffix}"}
         ),
         auth=ResolvedAuth(
             username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
@@ -1043,7 +1062,7 @@ def test_pinned_clients_share_origin_with_backend_native_auth(
         restore,
         ("origin", authority, PYONE_URL_AUTH, pyone_target, *version_request),
         ("origin", authority, RAW_URL_AUTH, native_target, *version_request),
-        ("flow-origin", authority, REST_AUTH, "/gateway/%6Frigin/service"),
+        ("flow-origin", authority, REST_AUTH, flow_target),
     ]
 
 
