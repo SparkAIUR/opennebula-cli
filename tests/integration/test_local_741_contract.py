@@ -314,6 +314,26 @@ def test_patch_versions_negotiate_the_74_profile_and_read_vm(
     assert client.vm.show(7).lcm_state == "RUNNING"
 
 
+@pytest.mark.parametrize("backend", ["pyone", "auto"])
+def test_sdk_rejects_schemeless_endpoint_before_constructing_pyone(
+    backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pyone
+
+    def unexpected_client(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("PyONE must only be constructed for HTTP(S) endpoints")
+
+    monkeypatch.setattr(pyone, "OneServer", unexpected_client)
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint="127.0.0.1:2634"),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    with pytest.raises(ConnectionError, match="XML-RPC endpoint must use HTTP or HTTPS"):
+        OneClient.from_config(config, backend=backend)
+
+
 def test_images_with_empty_templates_can_be_listed_and_shown(client: OneClient) -> None:
     images = client.image.list()
     assert len(images) == 1
@@ -330,9 +350,11 @@ def test_images_with_empty_templates_can_be_listed_and_shown(client: OneClient) 
         ["7", "--datastore=legacy-name", "--no-ip", "--disk-id", "1"],
         ["7", "-d", "2", "--no_ip", "--no_nic", "--disk_id=1"],
         ["7", "--name", "--disk-id", "--disk_id=1", "--no-nic=false"],
+        ["7", "--increment=99"],
+        ["7", "--name", "--increment"],
     ],
 )
-def test_image_restore_refuses_default_and_selected_disk_before_rpc(
+def test_sdk_image_restore_refuses_all_arguments_before_any_rpc(
     rpc_capture_client: OneClient,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     args: list[str],
@@ -382,15 +404,6 @@ def test_sdk_vm_restore_refuses_selectors_before_any_rpc(
     assert endpoint[2] == []
 
 
-def test_sdk_image_restore_refuses_explicit_increment_before_any_rpc(
-    rpc_capture_client: OneClient,
-    endpoint: tuple[str, str, list[tuple[object, ...]]],
-) -> None:
-    with pytest.raises(ApiError, match="rejects explicit increment selection"):
-        rpc_capture_client.image.run_official("restore", ["7", "--increment=99"])
-    assert endpoint[2] == []
-
-
 def test_literal_image_restore_authorization_failure_is_reported_without_replay(
     client: OneClient,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
@@ -422,7 +435,8 @@ def test_existing_vmgroup_membership_failure_is_reported_without_replay(
             ["--no_ip", "--no_nic", "--disk_id=1", "7"],
             "cannot guarantee the recovery point",
         ),
-        ("image", ["7", "--increment=99"], "rejects explicit increment selection"),
+        ("image", ["7", "--increment=99"], "cannot guarantee the recovery point"),
+        ("image", ["7", "--name", "--increment"], "cannot guarantee the recovery point"),
         (
             "image",
             ["7", "--name", "--disk-id", "--disk_id=1", "--no-nic=false"],
@@ -454,7 +468,7 @@ def test_cli_restore_refusals_before_any_rpc(
         "raw",
     ]
     result = runner.invoke(app, [*options, family, "restore", *args])
-    assert result.exit_code != 0
+    assert result.exit_code == 15, result.output
     assert error in result.output
     if family == "image":
         monkeypatch.setattr(sys, "argv", ["oneimage", *options, "restore", *args])

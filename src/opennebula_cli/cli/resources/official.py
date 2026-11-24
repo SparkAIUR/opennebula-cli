@@ -66,10 +66,10 @@ def _make_official_command(family: str, command_name: str) -> Any:
 
         state = require_state(ctx)
         try:
-            args = list(ctx.args)
             operation = (family, command_name)
             if operation == ("image", "restore"):
-                reject_image_restore(args)
+                reject_image_restore()
+            args = list(ctx.args)
             pin_xmlrpc = operation == ("vm", "restore")
             if pin_xmlrpc:
                 parse_vm_restore_args(args)

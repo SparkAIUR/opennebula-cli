@@ -161,21 +161,15 @@ def test_vm_restore_rejects_ambiguous_arguments_before_rpc(options: list[str], e
     assert transport.calls == []
 
 
-@pytest.mark.parametrize("args", [["--increment", "99"], ["--increment=99"]])
-def test_image_restore_rejects_explicit_increment_selection(args: list[str]) -> None:
-    transport = StubTransport({})
-    service = ImageService(transport)
-    with pytest.raises(ApiError, match="rejects explicit increment selection"):
-        service.run_official("restore", ["18", "--datastore=2", *args])
-    assert transport.calls == []
-
-
 @pytest.mark.parametrize(
     "options",
     [
         ["--name", "--disk-id"],
         ["-d", "2", "--datastore=3", "--disk_id", "0", "--disk-id=1"],
         ["--no_nic=false", "--no-ip", "false"],
+        ["--increment", "99"],
+        ["--increment=99"],
+        ["--name", "--increment"],
     ],
 )
 def test_unavailable_image_restore_ignores_legacy_option_values(options: list[str]) -> None:

@@ -140,9 +140,7 @@ def _validate_restore_id(value: str, label: str) -> None:
         raise ApiError(message)
 
 
-def reject_image_restore(argv: list[str]) -> Never:
-    if any(token.partition("=")[0] == "--increment" for token in argv):
-        raise ApiError("image restore rejects explicit increment selection (--increment).")
+def reject_image_restore() -> Never:
     raise UnsupportedCapabilityError(
         "Image restore is unavailable for the 7.0 and 7.4 compatibility profiles "
         "because OpenNebula cannot guarantee the recovery point.",
@@ -422,7 +420,7 @@ def run_official_command(
     """Run a captured official command through XML-RPC-shaped operations."""
 
     if (family, verb) == ("image", "restore"):
-        reject_image_restore(argv)
+        reject_image_restore()
     parsed = (
         parse_vm_restore_args(argv)
         if (family, verb) == ("vm", "restore")

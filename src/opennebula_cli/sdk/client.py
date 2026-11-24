@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.config.loader import resolve_runtime_config
 from opennebula_cli.config.models import ResolvedConfig
 from opennebula_cli.registry.profiles import profile_for_version
@@ -62,6 +63,8 @@ def build_transport(
     if backend == "raw":
         selected = raw_transport()
     elif backend in {"pyone", "auto"}:
+        if split_endpoint(config.connection.endpoint).scheme not in {"http", "https"}:
+            raise ConnectionError("XML-RPC endpoint must use HTTP or HTTPS.")
         pyone = PyoneTransport(
             endpoint=config.connection.endpoint,
             session=config.auth.raw_session,
