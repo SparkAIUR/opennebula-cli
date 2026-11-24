@@ -6,7 +6,7 @@ import os
 from typing import cast
 
 from opennebula_cli.auth.context_config import load_auth_config
-from opennebula_cli.auth.resolver import resolve_auth
+from opennebula_cli.auth.resolver import resolve_auth, resolve_auth_value
 from opennebula_cli.config.defaults import default_auth_path
 from opennebula_cli.config.endpoints import SERVICE_PORTS, derive_service_endpoint
 from opennebula_cli.config.models import (
@@ -17,7 +17,7 @@ from opennebula_cli.config.models import (
     ProfileConfig,
     ResolvedConfig,
 )
-from opennebula_cli.sdk.exceptions import ConnectionError
+from opennebula_cli.sdk.exceptions import AuthError, ConnectionError
 from opennebula_cli.state_store import StateStore
 
 
@@ -128,6 +128,7 @@ def merge_runtime_config(
     debug: bool,
     allow_service_env_overrides: bool = True,
     preserve_oneflow_endpoint: bool = False,
+    bind_required_context: bool = False,
 ) -> ResolvedConfig:
     """Merge CLI, profile, env, and defaults into a resolved config."""
 
@@ -156,6 +157,9 @@ def merge_runtime_config(
         raise ConnectionError(
             "No OpenNebula endpoint resolved. Use --endpoint, ONE_XMLRPC, or a profile."
         )
+    bound_context = bind_required_context and require_context is not None
+    if bound_context and endpoint != context_endpoint:
+        raise ConnectionError("XML-RPC endpoint does not match the required context.")
 
     timeout_value = _pick(
         cli_timeout,
@@ -195,6 +199,10 @@ def merge_runtime_config(
         env_auth=os.getenv("ONE_AUTH"),
         default_auth_path=default_auth_path(),
     )
+    if bound_context and (
+        context_auth is None or auth.raw_session != resolve_auth_value(context_auth).raw_session
+    ):
+        raise AuthError("XML-RPC credentials do not match the required context.")
     oneform_url = os.getenv("ONEFORM_URL") if allow_service_env_overrides else None
     if oneform_url:
         context_service_endpoints["oneform"] = oneform_url

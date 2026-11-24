@@ -22,9 +22,10 @@ class Template(BaseModel):
     @classmethod
     def from_raw(cls, raw: object) -> Template:
         regtime = object_get(raw, "REGTIME")
+        template = normalize_value(object_get(raw, "TEMPLATE"))
         return cls(
             id=int(object_get(raw, "ID", 0)),
             name=str(object_get(raw, "NAME", "")),
             regtime=int(regtime) if regtime not in (None, "") else None,
-            template=normalize_value(object_get(raw, "TEMPLATE", {})),
+            template={} if template in (None, "") else template,
         )

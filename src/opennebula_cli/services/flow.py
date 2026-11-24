@@ -6,6 +6,7 @@ import json
 import ssl
 from base64 import b64encode
 from collections.abc import Mapping
+from string import punctuation
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -220,12 +221,9 @@ class OneFlowService:
                 query="",
                 fragment="",
             ).geturl()
-            raw_query = parsed_base.query
-            if query:
-                raw_query = "&".join(filter(None, (raw_query, urlencode(query, doseq=True))))
-            if raw_query or "?" in base_url.partition("#")[0]:
-                return f"{target}?{raw_query}"
-            return target
+            if parsed_base.query or "?" in base_url.partition("#")[0]:
+                target = f"{target}?{parsed_base.query}"
+            return quote(target, safe=punctuation)
 
         parsed = urlparse(f"{base_url.rstrip('/')}/{path.lstrip('/')}")
         items = list(parse_qsl(parsed.query, keep_blank_values=True))

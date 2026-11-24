@@ -45,6 +45,9 @@ from tools.validate_readonly_context import _config, _validation_client, validat
 VM_XML = """<VM><ID>7</ID><NAME>e2e-741-vm</NAME><STATE>3</STATE><LCM_STATE>3</LCM_STATE>
 <TEMPLATE/><USER_TEMPLATE/></VM>"""
 IMAGE_XML = "<IMAGE><ID>13</ID><NAME>e2e-empty-template</NAME><STATE>1</STATE><TEMPLATE/></IMAGE>"
+VM_TEMPLATE_XML = (
+    "<VMTEMPLATE><ID>18</ID><NAME>e2e-empty-vm-template</NAME><TEMPLATE/></VMTEMPLATE>"
+)
 VM_RESTORE_ERROR = "VM is not in POWEROFF state"
 REST_AUTH = "Basic " + b64encode(b"oneadmin:test-only").decode("ascii")
 MALFORMED_LOCATION = "https://[fixture-location-secret]/sink"
@@ -179,7 +182,9 @@ def endpoint(
                 calls.append(("rest-redirect", self.headers.get("Authorization")))
             if self.path.startswith("/oneform/"):
                 calls.append(("oneform-request", self.headers.get("Authorization")))
-            if urlsplit(self.path).path == "/gateway/%6Frigin/service":
+            if urlsplit(self.path).path in {
+                "/gateway/%6Frigin/service", "/gateway/%6Frigin/Qu%C3%A9bec/service",
+            }:
                 calls.append(
                     (
                         "flow-origin", self.headers["Host"], self.headers.get("Authorization"),
@@ -195,6 +200,9 @@ def endpoint(
                 "/gateway/%6Frigin/service?": b'{"DOCUMENT_POOL": {}}',
                 "/gateway/%6Frigin/service?route=blue/": b'{"DOCUMENT_POOL": {}}',
                 "/gateway/%6Frigin/service?route=blue%2Dops&empty=": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/%6Frigin/Qu%C3%A9bec/service?region=Qu%C3%A9bec&route=a%2fb/+&label=a%20b": (
+                    b'{"DOCUMENT_POOL": {}}'
+                ),
                 "/sink": b'{"DOCUMENT_POOL": {}}',
             }
             payload = payloads.get(self.path)
@@ -230,6 +238,11 @@ def endpoint(
         "one.imagepool.info",
     )
     server.register_function(lambda _session, _image_id: [True, IMAGE_XML, 0], "one.image.info")
+    server.register_function(
+        lambda *_args: [True, f"<VMTEMPLATE_POOL>{VM_TEMPLATE_XML}</VMTEMPLATE_POOL>", 0],
+        "one.templatepool.info",
+    )
+    server.register_function(lambda *_args: [True, VM_TEMPLATE_XML, 0], "one.template.info")
 
     def delete_image(session: str, image_id: int) -> list[object]:
         calls.append(("one.image.delete", session, image_id))
@@ -239,7 +252,6 @@ def endpoint(
     for method, pool in (
         ("one.vmpool.infoextended", "VM_POOL"),
         ("one.hostpool.info", "HOST_POOL"),
-        ("one.templatepool.info", "VMTEMPLATE_POOL"),
         ("one.vnpool.info", "VNET_POOL"),
         ("one.datastorepool.info", "DATASTORE_POOL"),
         ("one.clusterpool.info", "CLUSTER_POOL"),
@@ -371,6 +383,15 @@ def test_images_with_empty_templates_can_be_listed_and_shown(client: OneClient) 
     assert image.id == 13
     assert image.template == {}
     assert client.image.show(13) == image
+
+
+def test_empty_vm_templates_can_be_listed_and_shown(client: OneClient) -> None:
+    [template] = client.template.list()
+    assert (template.id, template.name, template.template) == (18, "e2e-empty-vm-template", {})
+    assert client.template.show(18) == template
+    if client.transport.name == "raw":
+        assert client.template.show_full(18)["TEMPLATE"] == ""
+        assert client.raw.call("one.template.info", [18]).result == VM_TEMPLATE_XML
 
 
 @pytest.mark.parametrize(
@@ -774,6 +795,97 @@ def test_pyone_restore_stops_at_the_configured_origin(
     assert calls == [("redirect-source", "one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)]
 
 
+@pytest.mark.parametrize("wrapper", [False, True], ids=["one", "onevm"])
+def test_required_context_binds_restore_endpoint_and_credentials(
+    runner: CliRunner,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    wrapper: bool,
+) -> None:
+    url, _, calls = endpoint
+    authority = urlsplit(url).netloc
+    context_url = f"{url}/gateway/origin"
+    other_url = f"http://gateway:other-url-secret@{authority}/disconnect"
+    auth_config = tmp_path / "auth.yaml"
+    auth_config.write_text(
+        f"""current_context: staging
+contexts:
+  - name: staging
+    endpoint: {context_url}
+    auth:
+      username: oneadmin
+      password: test-only
+  - name: readonly
+    endpoint: {context_url}
+    auth:
+      username: oneadmin
+      password: test-only
+    config:
+      mutation_policy: deny
+""",
+        encoding="utf-8",
+    )
+    profile = tmp_path / "config.toml"
+    profile.write_text(
+        'default_profile = "ambient"\n'
+        f'[profiles.ambient]\nendpoint = "{other_url}"\nauth = "literal:other:other-session-secret"\n'
+        '[profiles.other-auth]\nauth = "literal:other:other-session-secret"\n'
+        f'[profiles.match]\nendpoint = "{context_url}"\nauth = "literal:oneadmin:test-only"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENNEBULA_CLI_AUTH_CONFIG", str(auth_config))
+    monkeypatch.setattr("opennebula_cli.config.loader.default_config_path", lambda: profile)
+
+    def restore(options: list[str], context: str = "staging") -> tuple[int, str]:
+        backend = "raw" if wrapper else "pyone"
+        args = ["--context", context, "--require-context", context, "--backend", backend, *options]
+        if wrapper:
+            monkeypatch.setattr(sys, "argv", ["onevm", *args, "restore", "7", "18"])
+            with pytest.raises(SystemExit) as exit_info:
+                onevm()
+            captured = capsys.readouterr()
+            return int(exit_info.value.code or 0), captured.err
+        result = runner.invoke(app, [*args, "vm", "restore", "7", "18"])
+        return result.exit_code, result.output
+
+    for overrides, code, subject in (
+        ([], 11, "endpoint does"),
+        (["--profile", "match", "--endpoint", other_url], 11, "endpoint does"),
+        (["--profile", "other-auth"], 10, "credentials do"),
+        (
+            ["--profile", "match", "--auth", "literal:other:other-session-secret"],
+            10,
+            "credentials do",
+        ),
+        (
+            ["--profile", "match", "--user", "other", "--password", "other-session-secret"],
+            10,
+            "credentials do",
+        ),
+    ):
+        exit_code, output = restore(overrides)
+        assert exit_code == code, output
+        assert f"XML-RPC {subject} not match the required context." in output
+        assert "other-url-secret" not in output
+        assert "other-session-secret" not in output
+        assert calls == []
+
+    exit_code, output = restore(["--profile", "match"])
+    assert exit_code == 0, output
+    gateway = ("origin", authority, None, "/gateway/origin")
+    negotiation = (*gateway, "one.system.version", "oneadmin:test-only")
+    submission = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
+    assert calls == [negotiation, (*gateway, *submission), submission]
+    calls.clear()
+
+    exit_code, output = restore(["--profile", "match"], context="readonly")
+    assert exit_code == 16, output
+    assert "denies mutating method one.vm.restore" in output
+    assert calls == [negotiation]
+
+
 @pytest.mark.parametrize("status", [307, 308])
 @pytest.mark.parametrize("wrapper", [False, True], ids=["one", "onevm"])
 def test_cli_vm_restore_rejects_version_redirect_before_the_mutation(
@@ -1024,6 +1136,10 @@ def loopback_dns(monkeypatch: pytest.MonkeyPatch) -> None:
         (
             "/gateway/%6Frigin///?route=blue%2Dops&empty=#operator-note/",
             "/gateway/%6Frigin/service?route=blue%2Dops&empty=",
+        ),
+        (
+            "/gateway/%6Frigin/Québec?region=Québec&route=a%2fb/+&label=a b#operator-note",
+            "/gateway/%6Frigin/Qu%C3%A9bec/service?region=Qu%C3%A9bec&route=a%2fb/+&label=a%20b",
         ),
     ],
 )

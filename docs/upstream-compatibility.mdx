@@ -49,14 +49,13 @@ empty image template. The model now treats it as an empty mapping, and the
 rerun passed. OneForm was unconfigured.
 
 The release owner separately verified commit
-`3dd4ba0a3b7dc7792a0db4682114afe9fe9f9ae7` against the authorized `spark-prod`
-OpenNebula 7.4.2 HTTP context. Forced PyONE and raw XML-RPC passed the seven
-resource-family checks, ACL, and OneFlow. OneForm was unconfigured and
-mutations were denied.
+`3dd4ba0a3b7dc7792a0db4682114afe9fe9f9ae7` against the authorized OpenNebula 7.4.2
+environment. Forced PyONE and raw XML-RPC passed the seven resource-family
+checks, ACL, and OneFlow. OneForm was unconfigured and mutations were denied.
 
 The release owner also verified commit
-`bb27bf1c8fdde86ea27e5121e64285a07c13b225` against the configured production HTTP
-endpoint. Both forced backends passed read-only validation with mutations denied.
+`bb27bf1c8fdde86ea27e5121e64285a07c13b225` against OpenNebula 7.4.2. Both forced
+backends passed read-only validation with mutations denied.
 
 The final release candidate is pending its own production readback. Loopback
 fixtures cover direct routing, redirect rejection, and HTTPS certificate
