@@ -6,6 +6,7 @@ import builtins
 import re
 import ssl
 import xmlrpc.client
+from http.client import HTTPConnection, HTTPSConnection
 from typing import Any
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
@@ -22,12 +23,34 @@ from opennebula_cli.transports.methods import uses_read_transport
 METHOD_PATTERN = re.compile(r"^one(?:\.[a-z][a-z0-9_]*){2,3}$")
 
 
-class _SingleRequestTransport(xmlrpc.client.Transport):
+class _TimedTransport(xmlrpc.client.Transport):
+    def __init__(self, timeout: float) -> None:
+        super().__init__()
+        self._timeout = timeout
+
+    def make_connection(self, host: str | tuple[str, dict[str, str]]) -> HTTPConnection:
+        connection = super().make_connection(host)
+        connection.timeout = self._timeout
+        return connection
+
+
+class _TimedSafeTransport(xmlrpc.client.SafeTransport):
+    def __init__(self, timeout: float, context: ssl.SSLContext) -> None:
+        super().__init__(context=context)
+        self._timeout = timeout
+
+    def make_connection(self, host: str | tuple[str, dict[str, str]]) -> HTTPSConnection:
+        connection = super().make_connection(host)
+        connection.timeout = self._timeout
+        return connection
+
+
+class _SingleRequestTransport(_TimedTransport):
     request = xmlrpc.client.Transport.single_request
 
 
-class _SingleRequestSafeTransport(_SingleRequestTransport, xmlrpc.client.SafeTransport):
-    pass
+class _SingleRequestSafeTransport(_TimedSafeTransport):
+    request = xmlrpc.client.Transport.single_request
 
 
 class RawXmlRpcTransport:
@@ -50,13 +73,11 @@ class RawXmlRpcTransport:
             if not verify_ssl:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
-            transport: xmlrpc.client.Transport = xmlrpc.client.SafeTransport(context=context)
-            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(context=context)
+            transport: xmlrpc.client.Transport = _TimedSafeTransport(timeout, context)
+            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(timeout, context)
         else:
-            transport = xmlrpc.client.Transport()
-            single = _SingleRequestTransport()
-        transport.timeout = timeout  # type: ignore[attr-defined]
-        single.timeout = timeout  # type: ignore[attr-defined]
+            transport = _TimedTransport(timeout)
+            single = _SingleRequestTransport(timeout)
         self._server = xmlrpc.client.ServerProxy(endpoint, transport=transport, allow_none=True)
         self._single_server = xmlrpc.client.ServerProxy(endpoint, transport=single, allow_none=True)
 

@@ -10,6 +10,7 @@ import ssl
 import xmlrpc.client
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
@@ -44,25 +45,32 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         super().__init__()
         self._scheme = urlsplit(endpoint).scheme
         self._timeout = timeout
-        context = None
-        if self._scheme == "https":
-            from requests.certs import where  # type: ignore[import-untyped]
+        self._verify_ssl = verify_ssl
+        self._cert_dir = cert_dir
+        self._validation = validation
 
-            bundle = None
-            if verify_ssl and not validation:
-                bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
-            if bundle and os.path.isdir(bundle):
-                context = ssl.create_default_context(capath=bundle)
-            elif bundle:
-                context = ssl.create_default_context(cafile=bundle)
-            else:
-                context = ssl.create_default_context()
-                if verify_ssl:
-                    context.load_verify_locations(cafile=where(), capath=cert_dir)
-                else:
-                    context.check_hostname = False
-                    context.verify_mode = ssl.CERT_NONE
-        self._opener = _direct_opener(context)
+    def _ssl_context(self) -> ssl.SSLContext | None:
+        if self._scheme != "https":
+            return None
+        if not self._verify_ssl:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            return context
+
+        from requests.certs import where  # type: ignore[import-untyped]
+
+        if self._validation:
+            context = ssl.create_default_context()
+            context.load_verify_locations(cafile=where(), capath=self._cert_dir)
+            return context
+
+        bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
+        if bundle:
+            if os.path.isdir(bundle):
+                return ssl.create_default_context(capath=bundle)
+            return ssl.create_default_context(cafile=bundle)
+        return ssl.create_default_context(cafile=where(), capath=self._cert_dir)
 
     def request(
         self,
@@ -78,7 +86,7 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
             headers={"Content-Type": "text/xml", **dict(headers)},
             method="POST",
         )
-        with self._opener.open(request, timeout=self._timeout) as response:
+        with _direct_opener(self._ssl_context()).open(request, timeout=self._timeout) as response:
             parser, unmarshaller = self.getparser()
             parser.feed(response.read())
             parser.close()
@@ -165,12 +173,18 @@ class PyoneTransport:
                 method=method,
                 transport=self.name,
             ) from exc
-        except ssl.SSLError as exc:
-            raise TlsError(str(exc), method=method, transport=self.name) from exc
-        except builtins.TimeoutError as exc:
-            raise TimeoutError(str(exc), method=method, transport=self.name) from exc
+        except HTTPError as exc:
+            exc.close()
+            error_type = AuthError if exc.code == 401 else ConnectionError
+            raise error_type(str(exc), method=method, transport=self.name) from exc
         except OSError as exc:
-            raise ConnectionError(str(exc), method=method, transport=self.name) from exc
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            network_error: type[ConnectionError] = ConnectionError
+            if isinstance(cause, ssl.SSLError):
+                network_error = TlsError
+            elif isinstance(cause, builtins.TimeoutError):
+                network_error = TimeoutError
+            raise network_error(str(exc), method=method, transport=self.name) from exc
         except Exception as exc:  # pragma: no cover - depends on live backend
             message = str(exc)
             lowered = message.lower()
