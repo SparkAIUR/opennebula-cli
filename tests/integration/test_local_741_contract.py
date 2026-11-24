@@ -1014,7 +1014,7 @@ def test_pinned_pyone_requires_matching_san(
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(cert))
     lookups: list[str] = []
     tls_names: list[str | None] = []
-    requests: list[tuple[str, str]] = []
+    requests: list[tuple[str, str, str | None]] = []
     getaddrinfo = socket.getaddrinfo
 
     def resolve(host: str, port: int, *args: int, **kwargs: int) -> object:
@@ -1028,7 +1028,9 @@ def test_pinned_pyone_requires_matching_san(
 
     class Handler(SimpleXMLRPCRequestHandler):
         def do_POST(self) -> None:
-            requests.append((self.headers["Host"], self.path))
+            assert isinstance(self.connection, ssl.SSLSocket)
+            protocol = self.connection.selected_alpn_protocol()
+            requests.append((self.headers["Host"], self.path, protocol))
             super().do_POST()
 
     with SimpleXMLRPCServer(("127.0.0.1", 0), Handler, logRequests=False) as server:
@@ -1037,6 +1039,7 @@ def test_pinned_pyone_requires_matching_san(
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(cert, key)
         tls.sni_callback = record_sni
+        tls.set_alpn_protocols(["http/1.1"])
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         authority = f"{dns_name}:{server.server_address[1]}"
         config = ResolvedConfig(
@@ -1064,13 +1067,24 @@ def test_pinned_pyone_requires_matching_san(
                     validator.server_info()
                 with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
                     client.vm.run_official("restore", ["7", "18"])
+                assert requests == []
+            if subject_alt_name == "DNS:other.test":
+                unverified_connection = config.connection.model_copy(update={"verify_ssl": False})
+                unverified = OneClient.from_config(
+                    config.model_copy(update={"connection": unverified_connection}), backend="pyone"
+                )
+                assert unverified.vm.run_official("restore", ["7", "18"]) == Ack(
+                    resource="vm", id=7, action="restore"
+                )
         finally:
             server.shutdown()
             thread.join(timeout=5)
 
-    assert lookups == [dns_name, dns_name]
-    assert tls_names == ["cloud.test", "cloud.test"]
-    assert requests == ([(authority, "/RPC2")] * 2 if subject_alt_name == "DNS:cloud.test" else [])
+    attempts = 3 if subject_alt_name == "DNS:other.test" else 2
+    assert lookups == [dns_name] * attempts
+    assert tls_names == ["cloud.test"] * attempts
+    successful = {"DNS:cloud.test": 2, "DNS:other.test": 1, None: 0}
+    assert requests == [(authority, "/RPC2", "http/1.1")] * successful[subject_alt_name]
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
@@ -1179,9 +1193,12 @@ def test_validator_preserves_additive_trust_and_rejects_untrusted_https(
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     auth_file = tmp_path / "auth.yaml"
     monkeypatch.setenv("OPENNEBULA_CLI_AUTH_CONFIG", str(auth_file))
+    flow_alpn: list[str | None] = []
 
     class Handler(SimpleXMLRPCRequestHandler):
         def do_GET(self) -> None:
+            assert isinstance(self.connection, ssl.SSLSocket)
+            flow_alpn.append(self.connection.selected_alpn_protocol())
             if self.path != "/service":
                 self.send_error(404)
                 return
@@ -1209,6 +1226,7 @@ def test_validator_preserves_additive_trust_and_rejects_untrusted_https(
             server.register_function(restore, "one.vm.restore")
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(cert, key)
+            tls.set_alpn_protocols(["http/1.1"])
             server.socket = tls.wrap_socket(server.socket, server_side=True)
             host, port = server.server_address
             url = f"HtTpS://{host}:{port}"
@@ -1233,6 +1251,15 @@ contexts:
             try:
                 pyone = _validation_client(config, "pyone")
                 raw = _validation_client(config, "raw")
+                flow_config = config.model_copy(
+                    update={
+                        "connection": config.connection.model_copy(
+                            update={"endpoint": f"http://{host}:{port}"}
+                        )
+                    }
+                )
+                flow = _validation_client(flow_config, "raw").flow
+                flow_alpn.clear()
                 if cert == untrusted_cert:
                     with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
                         pyone.server_info()
@@ -1243,11 +1270,13 @@ contexts:
                     with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
                         raw.server_info()
                     with pytest.raises(ApiError, match="CERTIFICATE_VERIFY_FAILED"):
-                        raw.flow.run_official("list", [])
+                        flow.run_official("list", [])
+                    assert flow_alpn == []
                 else:
                     info = raw.server_info()
                     assert (info.version, info.transport) == ("7.4.2", "raw")
-                    assert raw.flow.run_official("list", []) == []
+                    assert flow.run_official("list", []) == []
+                    assert flow_alpn == ["http/1.1"]
                 if cert == system_only_cert:
                     with monkeypatch.context() as env:
                         env.delenv("REQUESTS_CA_BUNDLE")

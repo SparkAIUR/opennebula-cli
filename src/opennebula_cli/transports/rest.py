@@ -40,6 +40,8 @@ class _RejectRedirects(HTTPRedirectHandler):
 def _direct_opener(
     context: ssl.SSLContext | None, *, https_handler: HTTPSHandler | None = None
 ) -> OpenerDirector:
+    if context is not None:
+        context.set_alpn_protocols(["http/1.1"])
     return build_opener(
         ProxyHandler({}), _RejectRedirects(), https_handler or HTTPSHandler(context=context)
     )
