@@ -200,9 +200,10 @@ def endpoint(
                 "/gateway/%6Frigin/service?": b'{"DOCUMENT_POOL": {}}',
                 "/gateway/%6Frigin/service?route=blue/": b'{"DOCUMENT_POOL": {}}',
                 "/gateway/%6Frigin/service?route=blue%2Dops&empty=": b'{"DOCUMENT_POOL": {}}',
-                "/gateway/%6Frigin/Qu%C3%A9bec/service?region=Qu%C3%A9bec&route=a%2fb/+&label=a%20b": (
-                    b'{"DOCUMENT_POOL": {}}'
-                ),
+                (
+                    "/gateway/%6Frigin/Qu%C3%A9bec/service?region=Qu%C3%A9bec"
+                    "&route=a%2fb/+&label=a%20b"
+                ): b'{"DOCUMENT_POOL": {}}',
                 "/sink": b'{"DOCUMENT_POOL": {}}',
             }
             payload = payloads.get(self.path)
@@ -795,18 +796,18 @@ def test_pyone_restore_stops_at_the_configured_origin(
     assert calls == [("redirect-source", "one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)]
 
 
-@pytest.mark.parametrize("wrapper", [False, True], ids=["one", "onevm"])
+@pytest.mark.parametrize("entrypoint", ["one", "onevm", "literal"])
 def test_required_context_binds_restore_endpoint_and_credentials(
     runner: CliRunner,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    wrapper: bool,
+    entrypoint: str,
 ) -> None:
     url, _, calls = endpoint
     authority = urlsplit(url).netloc
-    context_url = f"{url}/gateway/origin"
+    context_url = f"http://url-user:p%C3%A9@{authority}/gateway/origin"
     other_url = f"http://gateway:other-url-secret@{authority}/disconnect"
     auth_config = tmp_path / "auth.yaml"
     auth_config.write_text(
@@ -830,24 +831,37 @@ contexts:
     profile = tmp_path / "config.toml"
     profile.write_text(
         'default_profile = "ambient"\n'
-        f'[profiles.ambient]\nendpoint = "{other_url}"\nauth = "literal:other:other-session-secret"\n'
+        f'[profiles.ambient]\nendpoint = "{other_url}"\n'
+        'auth = "literal:other:other-session-secret"\n'
         '[profiles.other-auth]\nauth = "literal:other:other-session-secret"\n'
         f'[profiles.match]\nendpoint = "{context_url}"\nauth = "literal:oneadmin:test-only"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("OPENNEBULA_CLI_AUTH_CONFIG", str(auth_config))
     monkeypatch.setattr("opennebula_cli.config.loader.default_config_path", lambda: profile)
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login gateway password netrc-test-only\n", encoding="utf-8")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
 
     def restore(options: list[str], context: str = "staging") -> tuple[int, str]:
-        backend = "raw" if wrapper else "pyone"
+        backend = "raw" if entrypoint == "onevm" else "pyone"
         args = ["--context", context, "--require-context", context, "--backend", backend, *options]
-        if wrapper:
+        if entrypoint == "onevm":
             monkeypatch.setattr(sys, "argv", ["onevm", *args, "restore", "7", "18"])
             with pytest.raises(SystemExit) as exit_info:
                 onevm()
             captured = capsys.readouterr()
             return int(exit_info.value.code or 0), captured.err
-        result = runner.invoke(app, [*args, "vm", "restore", "7", "18"])
+        command = (
+            [
+                "raw", "call", "one.vm.restore", "--json-args-text", "[7,18,-1,-1]",
+                "--i-understand-this-is-unsafe",
+            ]
+            if entrypoint == "literal"
+            else ["vm", "restore", "7", "18"]
+        )
+        result = runner.invoke(app, [*args, *command])
         return result.exit_code, result.output
 
     for overrides, code, subject in (
@@ -874,16 +888,32 @@ contexts:
 
     exit_code, output = restore(["--profile", "match"])
     assert exit_code == 0, output
-    gateway = ("origin", authority, None, "/gateway/origin")
+    gateway_auth = PYONE_URL_AUTH if entrypoint == "one" else RAW_URL_AUTH
+    gateway = ("origin", authority, gateway_auth, "/gateway/origin")
     negotiation = (*gateway, "one.system.version", "oneadmin:test-only")
+    reads = [] if entrypoint == "literal" else [negotiation]
     submission = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
-    assert calls == [negotiation, (*gateway, *submission), submission]
+    assert calls == [*reads, (*gateway, *submission), submission]
     calls.clear()
 
     exit_code, output = restore(["--profile", "match"], context="readonly")
     assert exit_code == 16, output
     assert "denies mutating method one.vm.restore" in output
-    assert calls == [negotiation]
+    assert calls == reads
+
+    if entrypoint == "literal":
+        args = [
+            "--context", "staging", "--require-context", "staging", "--profile", "match",
+            "--endpoint", f"{url}/gateway/origin", "raw", "call", "one.vm.restore",
+            "--json-args-text", "[7,18,0,-1]", "--i-understand-this-is-unsafe",
+        ]
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        other_submission = ("one.vm.restore", "oneadmin:test-only", 7, 18, 0, -1)
+        assert calls == [
+            ("origin", authority, None, "/gateway/origin", *other_submission),
+            other_submission,
+        ]
 
 
 @pytest.mark.parametrize("status", [307, 308])
@@ -1418,7 +1448,7 @@ def _make_loopback_cert(
     "subject_alt_name", ["DNS:cloud.test", "DNS:other.test", None],
     ids=["matching-san", "mismatched-san", "cn-only"],
 )
-def test_pinned_pyone_requires_matching_san(
+def test_direct_clients_preserve_dns_authority_and_verify_hostname(
     dns_name: str, subject_alt_name: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cert, key = tmp_path / "cloud.test.pem", tmp_path / "gateway.key"
@@ -1448,6 +1478,17 @@ def test_pinned_pyone_requires_matching_san(
             requests.append((self.headers["Host"], self.path, protocol))
             super().do_POST()
 
+        def do_GET(self) -> None:
+            assert isinstance(self.connection, ssl.SSLSocket)
+            protocol = self.connection.selected_alpn_protocol()
+            requests.append((self.headers["Host"], self.path, protocol))
+            if self.path != "/service" or self.headers.get("Authorization") != REST_AUTH:
+                self.send_error(400)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"DOCUMENT_POOL": {}}')
+
     with SimpleXMLRPCServer(("127.0.0.1", 0), Handler, logRequests=False) as server:
         server.register_function(lambda _session: [True, "7.4.2", 0], "one.system.version")
         server.register_function(lambda *_args: [True, 7, 0], "one.vm.restore")
@@ -1458,7 +1499,10 @@ def test_pinned_pyone_requires_matching_san(
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         authority = f"{dns_name}:{server.server_address[1]}"
         config = ResolvedConfig(
-            connection=ConnectionSettings(endpoint=f"https://{authority}/RPC2"),
+            connection=ConnectionSettings(
+                endpoint=f"https://{authority}/RPC2",
+                service_endpoints={"oneflow": f"https://{authority}"},
+            ),
             auth=ResolvedAuth(
                 username="oneadmin",
                 secret="test-only",
@@ -1471,6 +1515,7 @@ def test_pinned_pyone_requires_matching_san(
         monkeypatch.setattr(socket, "getaddrinfo", resolve)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
+        check_sibling_validators = dns_name.endswith(".") and subject_alt_name is not None
         try:
             if subject_alt_name == "DNS:cloud.test":
                 assert validator.server_info().version == "7.4.2"
@@ -1491,15 +1536,30 @@ def test_pinned_pyone_requires_matching_san(
                 assert unverified.vm.run_official("restore", ["7", "18"]) == Ack(
                     resource="vm", id=7, action="restore"
                 )
+            if check_sibling_validators:
+                raw_validator = _validation_client(config, "raw")
+                if subject_alt_name == "DNS:cloud.test":
+                    assert raw_validator.server_info().version == "7.4.2"
+                    assert raw_validator.flow.run_official("list", []) == []
+                else:
+                    with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
+                        raw_validator.server_info()
+                    with pytest.raises(ApiError, match="CERTIFICATE_VERIFY_FAILED"):
+                        raw_validator.flow.run_official("list", [])
         finally:
             server.shutdown()
             thread.join(timeout=5)
 
     attempts = 3 if subject_alt_name == "DNS:other.test" else 2
+    if check_sibling_validators:
+        attempts += 2
     assert lookups == [dns_name] * attempts
     assert tls_names == ["cloud.test"] * attempts
     successful = {"DNS:cloud.test": 2, "DNS:other.test": 1, None: 0}
-    assert requests == [(authority, "/RPC2", "http/1.1")] * successful[subject_alt_name]
+    expected_requests = [(authority, "/RPC2", "http/1.1")] * successful[subject_alt_name]
+    if check_sibling_validators and subject_alt_name == "DNS:cloud.test":
+        expected_requests.extend([(authority, "/RPC2", None), (authority, "/service", "http/1.1")])
+    assert requests == expected_requests
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])

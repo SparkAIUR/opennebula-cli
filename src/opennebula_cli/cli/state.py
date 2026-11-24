@@ -70,10 +70,11 @@ class AppState:
         """Construct the SDK client lazily."""
 
         if pin_xmlrpc:
+            bind_context = self.require_context is not None
             client = OneClient._from_config(
-                self.resolve_config(bind_required_context=self.require_context is not None),
+                self.resolve_config(bind_required_context=bind_context),
                 backend=self.backend,
-                direct="restore",
+                direct="context-restore" if bind_context else "restore",
             )
             client.server_info()
             return client

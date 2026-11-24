@@ -19,7 +19,7 @@ from opennebula_cli.sdk.exceptions import (
     TlsError,
 )
 from opennebula_cli.transports.methods import uses_read_transport
-from opennebula_cli.transports.rest import _prepare_direct_url
+from opennebula_cli.transports.rest import _AbsoluteDnsHTTPSConnection, _prepare_direct_url
 
 if TYPE_CHECKING:
     from _typeshed import SizedBuffer
@@ -39,13 +39,31 @@ class _TimedTransport(xmlrpc.client.Transport):
 
 
 class _TimedSafeTransport(xmlrpc.client.SafeTransport):
+    context: ssl.SSLContext
+
     def __init__(
-        self, timeout: float, context: ssl.SSLContext, headers: tuple[tuple[str, str], ...]
+        self,
+        timeout: float,
+        context: ssl.SSLContext,
+        headers: tuple[tuple[str, str], ...],
+        *,
+        absolute_dns: bool,
     ) -> None:
         super().__init__(context=context, headers=headers)
         self._timeout = timeout
+        self._absolute_dns = absolute_dns
 
     def make_connection(self, host: str | tuple[str, dict[str, str]]) -> HTTPSConnection:
+        if self._absolute_dns:
+            cached_host, cached_connection = self._connection
+            if host == cached_host and isinstance(cached_connection, HTTPSConnection):
+                return cached_connection
+            authority, self._extra_headers, _ = self.get_host_info(host)
+            connection = _AbsoluteDnsHTTPSConnection(
+                authority, timeout=self._timeout, context=self.context
+            )
+            self._connection = host, connection
+            return connection
         connection = super().make_connection(host)
         connection.timeout = self._timeout
         return connection
@@ -100,15 +118,21 @@ class RawXmlRpcTransport:
             endpoint = split_endpoint(canonical_endpoint)._replace(
                 path=original.path, query=original.query
             ).geturl()
-        if split_endpoint(endpoint).scheme == "https":
+        parsed_endpoint = split_endpoint(endpoint)
+        if parsed_endpoint.scheme == "https":
             context = ssl.create_default_context()
             if cert_dir:
                 context.load_verify_locations(capath=cert_dir)
             if not verify_ssl:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
-            transport: xmlrpc.client.Transport = _TimedSafeTransport(timeout, context, headers)
-            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(timeout, context, headers)
+            absolute_dns = _canonical and (parsed_endpoint.hostname or "").endswith(".")
+            transport: xmlrpc.client.Transport = _TimedSafeTransport(
+                timeout, context, headers, absolute_dns=absolute_dns
+            )
+            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(
+                timeout, context, headers, absolute_dns=absolute_dns
+            )
         else:
             transport = _TimedTransport(timeout, headers)
             single = _SingleRequestTransport(timeout, headers)

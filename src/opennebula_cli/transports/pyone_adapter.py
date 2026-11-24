@@ -8,11 +8,11 @@ import os
 import re
 import ssl
 import xmlrpc.client
-from functools import cached_property, partial
-from http.client import HTTPS_PORT, HTTPConnection, HTTPResponse, IncompleteRead
+from functools import cached_property
+from http.client import IncompleteRead
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPSHandler, Request
+from urllib.request import Request
 
 from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.sdk.exceptions import (
@@ -23,36 +23,14 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
+from opennebula_cli.transports.methods import is_whole_vm_restore
 from opennebula_cli.transports.rest import _direct_opener, _prepare_direct_url
 
 if TYPE_CHECKING:
     from _typeshed import SizedBuffer
 
 
-DirectPurpose = Literal["validation", "restore"]
-
-
-class _AbsoluteDnsHTTPSConnection(HTTPConnection):
-    default_port = HTTPS_PORT
-
-    def __init__(self, host: str, *, timeout: float | None, context: ssl.SSLContext) -> None:
-        super().__init__(host, timeout=timeout)
-        self._tls_context = context
-
-    def connect(self) -> None:
-        super().connect()
-        assert self.sock is not None
-        self.sock = self._tls_context.wrap_socket(self.sock, server_hostname=self.host.rstrip("."))
-
-
-class _AbsoluteDnsHTTPSHandler(HTTPSHandler):
-    def __init__(self, context: ssl.SSLContext) -> None:
-        super().__init__(context=context)
-        self._tls_context = context
-
-    def https_open(self, req: Request) -> HTTPResponse:
-        connection = partial(_AbsoluteDnsHTTPSConnection, context=self._tls_context)
-        return self.do_open(connection, req)
+DirectPurpose = Literal["validation", "restore", "context-restore"]
 
 
 class _DirectXmlRpcTransport(xmlrpc.client.Transport):
@@ -64,6 +42,7 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         cert_dir: str | None,
         *,
         validation: bool,
+        use_netrc: bool,
     ) -> None:
         super().__init__()
         self._endpoint = endpoint
@@ -72,6 +51,7 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         self._verify_ssl = verify_ssl
         self._cert_dir = cert_dir
         self._validation = validation
+        self._use_netrc = use_netrc
 
     def _ssl_context(self) -> ssl.SSLContext | None:
         if self._scheme != "https":
@@ -106,7 +86,7 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         verbose: bool = False,
     ) -> tuple[Any, ...]:
         url, authorization = _prepare_direct_url(
-            self._endpoint, use_netrc=not self._validation, request_target=handler
+            self._endpoint, use_netrc=self._use_netrc, request_target=handler
         )
         request = Request(
             url,
@@ -116,14 +96,7 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         )
         if authorization is not None:
             request.add_header("Authorization", authorization)
-        context = self._ssl_context()
-        hostname = split_endpoint(url).hostname
-        https_handler = (
-            _AbsoluteDnsHTTPSHandler(context)
-            if context is not None and hostname and hostname.endswith(".")
-            else None
-        )
-        opener = _direct_opener(context, https_handler=https_handler)
+        opener = _direct_opener(self._ssl_context(), hostname=split_endpoint(url).hostname)
         with opener.open(request, timeout=self._timeout) as response:
             parser, unmarshaller = self.getparser()
             parser.feed(response.read())
@@ -169,6 +142,7 @@ class PyoneTransport:
                 validation or verify_ssl,
                 cert_dir,
                 validation=validation,
+                use_netrc=_direct not in {"validation", "context-restore"},
             )
             xmlrpc.client.ServerProxy.__init__(client, endpoint, transport=transport)
             return client
@@ -203,12 +177,7 @@ class PyoneTransport:
         """Resolve and invoke a dotted PyONE method."""
 
         try:
-            whole_vm_restore = (
-                method == "one.vm.restore"
-                and len(args) == 4
-                and all(type(selector) is int and selector == -1 for selector in args[2:])
-            )
-            client = self._restore_client if whole_vm_restore else self._client
+            client = self._restore_client if is_whole_vm_restore(method, args) else self._client
             target = self._resolve_method(client, method)
             return target(*args)
         except xmlrpc.client.ProtocolError as exc:

@@ -6,6 +6,8 @@ import json
 import ssl
 from base64 import b64encode
 from collections.abc import Mapping
+from functools import partial
+from http.client import HTTPConnection, HTTPResponse, HTTPSConnection
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
@@ -38,14 +40,38 @@ class _RejectRedirects(HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+class _AbsoluteDnsHTTPSConnection(HTTPSConnection):
+    def __init__(self, host: str, *, timeout: float | None, context: ssl.SSLContext) -> None:
+        super().__init__(host, timeout=timeout, context=context)
+        self._tls_context = context
+
+    def connect(self) -> None:
+        HTTPConnection.connect(self)
+        assert self.sock is not None
+        self.sock = self._tls_context.wrap_socket(self.sock, server_hostname=self.host.rstrip("."))
+
+
+class _AbsoluteDnsHTTPSHandler(HTTPSHandler):
+    def __init__(self, context: ssl.SSLContext) -> None:
+        super().__init__(context=context)
+        self._tls_context = context
+
+    def https_open(self, req: Request) -> HTTPResponse:
+        connection = partial(_AbsoluteDnsHTTPSConnection, context=self._tls_context)
+        return self.do_open(connection, req)
+
+
 def _direct_opener(
-    context: ssl.SSLContext | None, *, https_handler: HTTPSHandler | None = None
+    context: ssl.SSLContext | None, *, hostname: str | None = None
 ) -> OpenerDirector:
     if context is not None:
         context.set_alpn_protocols(["http/1.1"])
-    return build_opener(
-        ProxyHandler({}), _RejectRedirects(), https_handler or HTTPSHandler(context=context)
+    https_handler = (
+        _AbsoluteDnsHTTPSHandler(context)
+        if context is not None and hostname and hostname.endswith(".")
+        else HTTPSHandler(context=context)
     )
+    return build_opener(ProxyHandler({}), _RejectRedirects(), https_handler)
 
 
 def _prepare_direct_url(

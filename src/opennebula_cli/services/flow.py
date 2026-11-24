@@ -171,7 +171,9 @@ class OneFlowService:
         connection = self._config.connection
         try:
             if self._direct:
-                opener = _direct_opener(self._ssl_context(target_url))
+                opener = _direct_opener(
+                    self._ssl_context(target_url), hostname=split_endpoint(target_url).hostname
+                )
                 response = opener.open(request, timeout=connection.timeout)
             else:
                 response = urlopen(
