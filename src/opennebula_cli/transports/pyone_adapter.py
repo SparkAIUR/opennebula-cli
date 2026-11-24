@@ -22,14 +22,13 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
-from opennebula_cli.transports.methods import uses_read_transport
-from opennebula_cli.transports.rest import _direct_opener
+from opennebula_cli.transports.rest import _direct_opener, _prepare_direct_url
 
 if TYPE_CHECKING:
     from _typeshed import SizedBuffer
 
 
-DirectPurpose = Literal["validation", "mutation"]
+DirectPurpose = Literal["validation", "restore"]
 
 
 class _DirectXmlRpcTransport(xmlrpc.client.Transport):
@@ -79,21 +78,18 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         request_body: SizedBuffer,
         verbose: bool = False,
     ) -> tuple[Any, ...]:
-        hostname, headers, _ = self.get_host_info(host)
-        url = f"{self._scheme}://{hostname}{handler}"
+        authority = host[0] if isinstance(host, tuple) else host
+        url, authorization = _prepare_direct_url(
+            f"{self._scheme}://{authority}{handler}", use_netrc=not self._validation
+        )
         request = Request(
             url,
             data=bytes(request_body),
-            headers={"Content-Type": "text/xml", **dict(headers)},
+            headers={"Content-Type": "text/xml"},
             method="POST",
         )
-        if not self._validation:
-            import requests  # type: ignore[import-untyped]
-
-            auth = requests.utils.get_netrc_auth(url)
-            if auth is not None:
-                prepared = requests.Request(url=url, auth=auth).prepare()
-                request.add_header("Authorization", prepared.headers["Authorization"])
+        if authorization is not None:
+            request.add_header("Authorization", authorization)
         with _direct_opener(self._ssl_context()).open(request, timeout=self._timeout) as response:
             parser, unmarshaller = self.getparser()
             parser.feed(response.read())
@@ -141,17 +137,15 @@ class PyoneTransport:
         self._client = (
             direct_client() if _direct else pyone.OneServer(endpoint, timeout=timeout, **kwargs)
         )
-        self._mutation_client_factory = (
-            direct_client
-            if not _direct and isinstance(self._client, xmlrpc.client.ServerProxy)
-            else None
+        self._restore_client_factory = (
+            direct_client if not _direct and parsed.scheme in {"http", "https"} else None
         )
 
     @cached_property
-    def _mutation_client(self) -> Any:
-        if self._mutation_client_factory is None:
+    def _restore_client(self) -> Any:
+        if self._restore_client_factory is None:
             return self._client
-        return self._mutation_client_factory()
+        return self._restore_client_factory()
 
     @property
     def name(self) -> str:
@@ -170,7 +164,7 @@ class PyoneTransport:
         """Resolve and invoke a dotted PyONE method."""
 
         try:
-            client = self._client if uses_read_transport(method) else self._mutation_client
+            client = self._restore_client if method == "one.vm.restore" else self._client
             target = self._resolve_method(client, method)
             return target(*args)
         except xmlrpc.client.Fault as exc:

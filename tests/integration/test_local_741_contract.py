@@ -15,6 +15,7 @@ from base64 import b64encode
 from collections.abc import Iterator
 from pathlib import Path
 from threading import Event, Thread
+from urllib.parse import urlsplit
 from xmlrpc.client import loads
 from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 
@@ -45,6 +46,8 @@ IMAGE_XML = "<IMAGE><ID>13</ID><NAME>e2e-empty-template</NAME><STATE>1</STATE><T
 VM_RESTORE_ERROR = "VM is not in POWEROFF state"
 REST_AUTH = "Basic " + b64encode(b"oneadmin:test-only").decode("ascii")
 GATEWAY_AUTH = "Basic " + b64encode(b"gateway:netrc-test-only").decode("ascii")
+URL_AUTH = "Basic " + b64encode(b"url-user:p\xe9").decode("ascii")
+IDNA_HOST = "xn--fa-hia.test"
 REPLICATION_INDEX = str(1 << 42)
 DOCUMENTED_READ_CALLS = (
     ("one.vmpool.infoset", ["7", False]),
@@ -70,6 +73,7 @@ def ambient_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 def endpoint(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[tuple[str, str, list[tuple[object, ...]]]]:
+    monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     calls: list[tuple[object, ...]] = []
 
@@ -83,7 +87,11 @@ def endpoint(
             if not self.path.startswith(("http://", "https://")):
                 return False
             calls.append(("proxy", self.command))
-            self.send_error(502)
+            if self.command == "POST" and urlsplit(self.path).path == "/legacy-proxy/RPC2":
+                self.path = "/RPC2"
+                super().do_POST()
+            else:
+                self.send_error(502)
             return True
 
         def do_POST(self) -> None:
@@ -98,6 +106,7 @@ def endpoint(
                 "/gateway/401",
                 "/gateway/500",
                 "/gateway/netrc",
+                "/gateway/origin",
             }:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 args, method = loads(body)
@@ -111,6 +120,8 @@ def endpoint(
                     authorization = self.headers.get("Authorization")
                     if self.path == "/gateway/netrc":
                         calls.append((method, authorization, *args))
+                    elif self.path == "/gateway/origin":
+                        calls.append(("origin", self.headers["Host"], authorization, method, *args))
                     else:
                         calls.append((method, *args))
                     if self.path == "/gateway/netrc" and authorization != GATEWAY_AUTH:
@@ -139,11 +150,16 @@ def endpoint(
                 calls.append(("rest-redirect", self.headers.get("Authorization")))
             if self.path.startswith("/oneform/"):
                 calls.append(("oneform-request", self.headers.get("Authorization")))
+            if self.path == "/gateway/origin/service":
+                calls.append(
+                    ("flow-origin", self.headers["Host"], self.headers.get("Authorization"))
+                )
             if self.headers.get("Authorization") != REST_AUTH:
                 self.send_error(401)
                 return
             payloads = {
                 "/service": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/origin/service": b'{"DOCUMENT_POOL": {}}',
                 "/sink": b'{"DOCUMENT_POOL": {}}',
             }
             payload = payloads.get(self.path)
@@ -179,6 +195,12 @@ def endpoint(
         "one.imagepool.info",
     )
     server.register_function(lambda _session, _image_id: [True, IMAGE_XML, 0], "one.image.info")
+
+    def delete_image(session: str, image_id: int) -> list[object]:
+        calls.append(("one.image.delete", session, image_id))
+        return [True, image_id, 0]
+
+    server.register_function(delete_image, "one.image.delete")
     for method, pool in (
         ("one.vmpool.infoextended", "VM_POOL"),
         ("one.hostpool.info", "HOST_POOL"),
@@ -508,12 +530,10 @@ contexts:
 @pytest.mark.parametrize("backend", ["pyone", "auto"])
 def test_pyone_restore_stops_at_the_configured_origin(
     endpoint: tuple[str, str, list[tuple[object, ...]]],
-    monkeypatch: pytest.MonkeyPatch,
     backend: str,
     status: int,
 ) -> None:
     url, _, calls = endpoint
-    monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     config = ResolvedConfig(
         connection=ConnectionSettings(endpoint=f"{url}/redirect/{status}", timeout=5),
         auth=ResolvedAuth(
@@ -575,13 +595,11 @@ def test_pinned_pyone_reports_gateway_errors(
     runner: CliRunner,
     ambient_profile: None,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
-    monkeypatch: pytest.MonkeyPatch,
     status: int,
     error: type[Exception],
     exit_code: int,
 ) -> None:
     url, _, calls = endpoint
-    monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     gateway_url = f"{url}/gateway/{status}"
     config = ResolvedConfig(
         connection=ConnectionSettings(endpoint=gateway_url),
@@ -620,7 +638,6 @@ def test_pinned_pyone_uses_netrc_only_for_ordinary_requests(
     netrc.write_text("machine 127.0.0.1 login gateway password netrc-test-only\n", encoding="utf-8")
     netrc.chmod(0o600)
     monkeypatch.setenv("NETRC", str(netrc))
-    monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     monkeypatch.setenv("http_proxy", url)
     monkeypatch.setenv("no_proxy", "")
     config = ResolvedConfig(
@@ -667,15 +684,92 @@ def test_pinned_pyone_uses_netrc_only_for_ordinary_requests(
     ]
 
 
+@pytest.fixture
+def loopback_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    getaddrinfo = socket.getaddrinfo
+
+    def resolve(host: str, port: int, *args: int, **kwargs: int) -> object:
+        if host == IDNA_HOST:
+            host = "127.0.0.1"
+        if host != "127.0.0.1":
+            raise socket.gaierror(socket.EAI_NONAME, f"Unexpected test hostname: {host}")
+        return getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+
+def test_pinned_clients_share_requests_origin_and_explicit_auth(
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    loopback_dns: None,
+) -> None:
+    url, version, calls = endpoint
+    port = urlsplit(url).port
+    gateway_url = f"http://url-user:p%C3%A9@faß.test:{port}/gateway/origin"
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
+    config = ResolvedConfig(
+        connection=ConnectionSettings(
+            endpoint=gateway_url, service_endpoints={"oneflow": gateway_url}
+        ),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+
+    ordinary = OneClient.from_config(config, backend="pyone")
+    assert ordinary.vm.run_official("restore", ["7", "18"]) == Ack(
+        resource="vm", id=7, action="restore"
+    )
+    for backend in ("pyone", "raw"):
+        assert _validation_client(config, backend).server_info().version == version
+    assert _validation_client(config, "raw").flow.run_official("list", []) == []
+
+    authority = f"{IDNA_HOST}:{port}"
+    version_request = ("origin", authority, URL_AUTH, "one.system.version", "oneadmin:test-only")
+    restore = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
+    assert calls == [
+        ("origin", authority, URL_AUTH, *restore),
+        restore,
+        version_request,
+        version_request,
+        ("flow-origin", authority, REST_AUTH),
+    ]
+
+
+def test_unrelated_pyone_mutations_keep_the_configured_proxy(
+    runner: CliRunner,
+    ambient_profile: None,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    loopback_dns: None,
+) -> None:
+    url, _, calls = endpoint
+    monkeypatch.setenv("http_proxy", url)
+    monkeypatch.setenv("no_proxy", "")
+    result = runner.invoke(
+        app,
+        [
+            "--endpoint", "http://proxy-only.test/legacy-proxy/RPC2",
+            "--auth", "literal:oneadmin:test-only",
+            "--backend", "pyone", "image", "delete", "13",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        ("proxy", "POST"),
+        ("proxy", "POST"),
+        ("one.image.delete", "oneadmin:test-only", 13),
+    ]
+
+
 @pytest.mark.parametrize("method,args", DOCUMENTED_READ_CALLS)
 def test_documented_reads_keep_transport_behavior_without_expanding_policy(
     endpoint: tuple[str, str, list[tuple[object, ...]]],
-    monkeypatch: pytest.MonkeyPatch,
     method: str,
     args: list[object],
 ) -> None:
     url, _, calls = endpoint
-    monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
     request = (method, "oneadmin:test-only", *args)
     for backend in ("pyone", "auto", "raw"):
         route = "retry-read" if backend == "raw" else "redirect/307"

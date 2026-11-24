@@ -19,13 +19,14 @@ from opennebula_cli.sdk.exceptions import (
     TlsError,
 )
 from opennebula_cli.transports.methods import uses_read_transport
+from opennebula_cli.transports.rest import _prepare_direct_url
 
 METHOD_PATTERN = re.compile(r"^one(?:\.[a-z][a-z0-9_]*){2,3}$")
 
 
 class _TimedTransport(xmlrpc.client.Transport):
-    def __init__(self, timeout: float) -> None:
-        super().__init__()
+    def __init__(self, timeout: float, headers: tuple[tuple[str, str], ...]) -> None:
+        super().__init__(headers=headers)
         self._timeout = timeout
 
     def make_connection(self, host: str | tuple[str, dict[str, str]]) -> HTTPConnection:
@@ -35,8 +36,10 @@ class _TimedTransport(xmlrpc.client.Transport):
 
 
 class _TimedSafeTransport(xmlrpc.client.SafeTransport):
-    def __init__(self, timeout: float, context: ssl.SSLContext) -> None:
-        super().__init__(context=context)
+    def __init__(
+        self, timeout: float, context: ssl.SSLContext, headers: tuple[tuple[str, str], ...]
+    ) -> None:
+        super().__init__(context=context, headers=headers)
         self._timeout = timeout
 
     def make_connection(self, host: str | tuple[str, dict[str, str]]) -> HTTPSConnection:
@@ -64,20 +67,29 @@ class RawXmlRpcTransport:
         timeout: float,
         verify_ssl: bool,
         cert_dir: str | None = None,
+        _canonical: bool = False,
     ) -> None:
         self._session = session
-        if urlsplit(endpoint).scheme == "https":
+        parsed = urlsplit(endpoint)
+        headers: tuple[tuple[str, str], ...] = ()
+        if _canonical:
+            endpoint, authorization = _prepare_direct_url(
+                parsed._replace(path=parsed.path or "/RPC2").geturl()
+            )
+            if authorization is not None:
+                headers = (("Authorization", authorization),)
+        if parsed.scheme == "https":
             context = ssl.create_default_context()
             if cert_dir:
                 context.load_verify_locations(capath=cert_dir)
             if not verify_ssl:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
-            transport: xmlrpc.client.Transport = _TimedSafeTransport(timeout, context)
-            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(timeout, context)
+            transport: xmlrpc.client.Transport = _TimedSafeTransport(timeout, context, headers)
+            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(timeout, context, headers)
         else:
-            transport = _TimedTransport(timeout)
-            single = _SingleRequestTransport(timeout)
+            transport = _TimedTransport(timeout, headers)
+            single = _SingleRequestTransport(timeout, headers)
         self._server = xmlrpc.client.ServerProxy(endpoint, transport=transport, allow_none=True)
         self._single_server = xmlrpc.client.ServerProxy(endpoint, transport=single, allow_none=True)
 

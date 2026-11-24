@@ -70,7 +70,7 @@ class AppState:
 
         if pin_xmlrpc:
             client = OneClient._from_config(
-                self.resolve_config(), backend=self.backend, direct="mutation"
+                self.resolve_config(), backend=self.backend, direct="restore"
             )
             client.server_info()
             return client

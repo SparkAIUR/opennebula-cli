@@ -20,9 +20,11 @@ driver can report success when the selected disk is absent from the backup.
 
 The raw transport handles XML-RPC faults that append resource and replication
 metadata to the status, value, and error code.
-PyONE XML-RPC mutations use a direct connection to the configured origin and
-reject redirects. The CLI and `onevm` use that same route to negotiate the
-server version before a whole-VM restore.
+PyONE uses a direct connection to the configured origin for whole-VM restore
+and named read-only validation. These requests reject redirects. The CLI and
+`onevm` use the restore route for both version negotiation and submission.
+Other PyONE operations retain their standard routing, including configured
+proxies. Raw XML-RPC mutations retain single-submission behavior.
 
 The CLI and SDK make `image restore` unavailable on the 7.0 and 7.4 profiles.
 An omitted increment can select increment zero, and a missing explicit increment

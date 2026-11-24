@@ -20,7 +20,7 @@ from opennebula_cli.services.official import (
     parse_official_args,
     require_positionals,
 )
-from opennebula_cli.transports.rest import _direct_opener
+from opennebula_cli.transports.rest import _direct_opener, _prepare_direct_url
 
 
 class OneFlowService:
@@ -152,6 +152,8 @@ class OneFlowService:
     ) -> object:
         base_url = self._server_url(parsed)
         target_url = self._build_url(base_url, path, query)
+        if self._direct:
+            target_url, _ = _prepare_direct_url(target_url, use_url_auth=False)
         payload = json.dumps(json_body).encode("utf-8") if json_body is not None else None
 
         headers = {

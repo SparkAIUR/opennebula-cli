@@ -40,6 +40,21 @@ def _direct_opener(context: ssl.SSLContext | None) -> OpenerDirector:
     return build_opener(ProxyHandler({}), _RejectRedirects(), HTTPSHandler(context=context))
 
 
+def _prepare_direct_url(
+    url: str, *, use_netrc: bool = False, use_url_auth: bool = True
+) -> tuple[str, str | None]:
+    import requests  # type: ignore[import-untyped]
+
+    if not use_url_auth:
+        parsed = urlsplit(url)
+        url = parsed._replace(netloc=parsed.netloc.rsplit("@", 1)[-1]).geturl()
+    auth = requests.utils.get_netrc_auth(url) if use_netrc else None
+    prepared = requests.Request(url=url, auth=auth).prepare()
+    parsed = urlsplit(prepared.url)
+    target = parsed._replace(netloc=parsed.netloc.rsplit("@", 1)[-1], fragment="").geturl()
+    return target, prepared.headers.get("Authorization")
+
+
 class JsonRestTransport:
     """JSON client that never forwards credentials across redirects."""
 
