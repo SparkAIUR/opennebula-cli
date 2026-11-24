@@ -81,7 +81,7 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         verbose: bool = False,
     ) -> tuple[Any, ...]:
         url, authorization = _prepare_direct_url(
-            self._endpoint, use_netrc=not self._validation, default_path="/RPC2"
+            self._endpoint, use_netrc=not self._validation, request_target=handler
         )
         request = Request(
             url,

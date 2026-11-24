@@ -42,7 +42,12 @@ def _direct_opener(context: ssl.SSLContext | None) -> OpenerDirector:
 
 
 def _prepare_direct_url(
-    url: str, *, use_netrc: bool = False, use_url_auth: bool = True, default_path: str = ""
+    url: str,
+    *,
+    use_netrc: bool = False,
+    use_url_auth: bool = True,
+    default_path: str = "",
+    request_target: str | None = None,
 ) -> tuple[str, str | None]:
     import requests  # type: ignore[import-untyped]
 
@@ -60,6 +65,9 @@ def _prepare_direct_url(
             or any(ord(char) < 32 or ord(char) == 127 for char in url)
         ):
             raise ValueError
+        if request_target is not None:
+            rpc_target = urlsplit(f"/{request_target.lstrip('/')}")
+            parsed = parsed._replace(path=rpc_target.path, query=rpc_target.query)
         target = parsed._replace(
             netloc=authority, path=parsed.path or default_path, fragment=""
         ).geturl()

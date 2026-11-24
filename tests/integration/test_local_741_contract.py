@@ -99,6 +99,9 @@ def endpoint(
         def do_POST(self) -> None:
             if self._proxy_request():
                 return
+            if self.path == "/gateway/netrc" and self.requestline.split()[1] != self.path:
+                self.send_error(404)
+                return
             if self.path in {
                 "/redirect/307",
                 "/redirect/308",
@@ -650,7 +653,7 @@ def test_pinned_pyone_uses_netrc_only_for_ordinary_requests(
     monkeypatch.setenv("http_proxy", url)
     monkeypatch.setenv("no_proxy", "")
     config = ResolvedConfig(
-        connection=ConnectionSettings(endpoint=f"{url}/gateway/netrc"),
+        connection=ConnectionSettings(endpoint=f"{url}//gateway/netrc"),
         auth=ResolvedAuth(
             username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
         ),
@@ -691,6 +694,29 @@ def test_pinned_pyone_uses_netrc_only_for_ordinary_requests(
         restore,
         restore_dispatch,
     ]
+
+
+def test_forced_pyone_validation_uses_native_default_path_without_raw_transport(
+    endpoint: tuple[str, str, list[tuple[object, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, version, _ = endpoint
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=url),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+
+    def raw_transport_unavailable(**_kwargs: object) -> None:
+        pytest.fail("Forced PyONE validation must work independently of raw XML-RPC")
+
+    def accepts_rpc2(handler: SimpleXMLRPCRequestHandler) -> bool:
+        return handler.requestline.split()[1] == "/RPC2"
+
+    monkeypatch.setattr("opennebula_cli.sdk.client.RawXmlRpcTransport", raw_transport_unavailable)
+    monkeypatch.setattr(SimpleXMLRPCRequestHandler, "is_rpc_path_valid", accepts_rpc2)
+    info = _validation_client(config, "pyone").server_info()
+    assert (info.version, info.transport) == (version, "pyone")
 
 
 @pytest.fixture

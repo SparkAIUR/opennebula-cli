@@ -48,18 +48,20 @@ def build_transport(
 ) -> OpenNebulaTransport:
     """Construct the selected transport backend."""
 
-    raw = RawXmlRpcTransport(
-        endpoint=config.connection.endpoint,
-        session=config.auth.raw_session,
-        timeout=config.connection.timeout,
-        verify_ssl=config.connection.verify_ssl,
-        cert_dir=config.connection.cert_dir,
-        _canonical=_direct == "validation",
-    )
+    def raw_transport() -> RawXmlRpcTransport:
+        return RawXmlRpcTransport(
+            endpoint=config.connection.endpoint,
+            session=config.auth.raw_session,
+            timeout=config.connection.timeout,
+            verify_ssl=config.connection.verify_ssl,
+            cert_dir=config.connection.cert_dir,
+            _canonical=_direct == "validation",
+        )
+
     selected: OpenNebulaTransport
     if backend == "raw":
-        selected = raw
-    else:
+        selected = raw_transport()
+    elif backend in {"pyone", "auto"}:
         pyone = PyoneTransport(
             endpoint=config.connection.endpoint,
             session=config.auth.raw_session,
@@ -68,12 +70,9 @@ def build_transport(
             cert_dir=config.connection.cert_dir,
             _direct=_direct,
         )
-        if backend == "pyone":
-            selected = pyone
-        elif backend == "auto":
-            selected = RoutingTransport(pyone, raw)
-        else:
-            raise ConnectionError(f"Unknown transport backend: {backend}")
+        selected = pyone if backend == "pyone" else RoutingTransport(pyone, raw_transport())
+    else:
+        raise ConnectionError(f"Unknown transport backend: {backend}")
     if config.mutation_policy == "deny":
         return PolicyTransport(selected, context=config.context_name)
     return selected
