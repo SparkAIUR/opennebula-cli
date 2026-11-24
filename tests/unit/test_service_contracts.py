@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError
+from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError, UnsupportedCapabilityError
 from opennebula_cli.sdk.models.common import Ack, normalize_value
 from opennebula_cli.services.cluster import ClusterService
 from opennebula_cli.services.group import GroupService
@@ -148,28 +148,16 @@ def test_whole_vm_restore_sends_default_increment_and_all_disks_sentinels() -> N
 
 
 @pytest.mark.parametrize(
-    "family,options,error",
+    "options,error",
     [
-        ("vm", ["--disk-idx", "0"], "Unknown vm restore option"),
-        ("vm", ["19"], "Usage: vm restore"),
-        ("image", ["--disk-id"], "requires a value"),
-        ("image", ["--name", "--no-ip"], "requires a value"),
-        ("image", ["--no-nic=false"], "does not take a value"),
-        ("image", ["--no-ip", "false"], "Usage: image restore"),
-        ("image", ["--no_nic=false"], "does not take a value"),
-        ("image", ["--no_ip", "false"], "Usage: image restore"),
-        ("image", ["-d", "2", "--datastore=3"], "accepts only one --datastore value"),
-        ("image", ["-d=2"], "Unknown image restore option"),
-        ("image", ["19", "-d", "2"], "Usage: image restore"),
+        (["--disk-idx", "0"], "Unknown vm restore option"),
+        (["19"], "Usage: vm restore"),
     ],
 )
-def test_restore_rejects_ambiguous_arguments_before_rpc(
-    family: str, options: list[str], error: str
-) -> None:
+def test_vm_restore_rejects_ambiguous_arguments_before_rpc(options: list[str], error: str) -> None:
     transport = StubTransport({})
-    positionals = ["7", "18"] if family == "vm" else ["18"]
     with pytest.raises(ApiError, match=error):
-        run_official_command(transport, family, "restore", [*positionals, *options])
+        run_official_command(transport, "vm", "restore", ["7", "18", *options])
     assert transport.calls == []
 
 
@@ -182,12 +170,18 @@ def test_image_restore_rejects_explicit_increment_selection(args: list[str]) -> 
     assert transport.calls == []
 
 
-def test_image_restore_rejects_duplicate_disk_selector_spellings() -> None:
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--name", "--disk-id"],
+        ["-d", "2", "--datastore=3", "--disk_id", "0", "--disk-id=1"],
+        ["--no_nic=false", "--no-ip", "false"],
+    ],
+)
+def test_unavailable_image_restore_ignores_legacy_option_values(options: list[str]) -> None:
     transport = StubTransport({})
-    with pytest.raises(ApiError, match="accepts only one --disk-id value"):
-        ImageService(transport).run_official(
-            "restore", ["18", "-d", "2", "--disk_id", "0", "--disk-id=1"]
-        )
+    with pytest.raises(UnsupportedCapabilityError, match="cannot guarantee the recovery point"):
+        ImageService(transport).run_official("restore", ["18", *options])
     assert transport.calls == []
 
 

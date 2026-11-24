@@ -209,8 +209,7 @@ OFFICIAL_COMMAND_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "persistent": "Makes the given Image persistent.",
         "rename": "Renames the Image",
         "restore": "Image restore is unavailable for the 7.0 and 7.4 compatibility profiles "
-        "because OpenNebula cannot guarantee the recovery point. "
-        "Both --disk-id and --disk_id are recognized.",
+        "because OpenNebula cannot guarantee the recovery point.",
         "show": "Shows information for the given Image",
         "snapshot-delete": "Deletes a snapshot from the image",
         "snapshot-flatten": "Flattens the snapshot and removes all other snapshots in the image",

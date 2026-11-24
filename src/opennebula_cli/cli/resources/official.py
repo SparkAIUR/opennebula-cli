@@ -10,7 +10,7 @@ from opennebula_cli.cli.error_handlers import raise_cli_error
 from opennebula_cli.cli.help_examples import command_epilog
 from opennebula_cli.cli.official_help_texts import official_command_description
 from opennebula_cli.cli.runtime import require_state
-from opennebula_cli.services.official import parse_restore_args, reject_image_restore
+from opennebula_cli.services.official import parse_vm_restore_args, reject_image_restore
 
 COMMAND_CONTEXT = {"allow_extra_args": True, "ignore_unknown_options": True}
 VERSIONED_CAPABILITIES = {
@@ -72,7 +72,7 @@ def _make_official_command(family: str, command_name: str) -> Any:
                 reject_image_restore(args)
             pin_xmlrpc = operation == ("vm", "restore")
             if pin_xmlrpc:
-                parse_restore_args(args, family)
+                parse_vm_restore_args(args)
             client = state.client(pin_xmlrpc=True) if pin_xmlrpc else state.client()
             capability = VERSIONED_CAPABILITIES.get(operation)
             if capability is not None:

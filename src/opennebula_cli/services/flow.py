@@ -183,6 +183,9 @@ class OneFlowService:
             with response:
                 data = bytes(response.read())
         except HTTPError as exc:
+            if self._direct:
+                exc.close()
+                raise ApiError(f"OneFlow request failed with HTTP {exc.code}.") from None
             reason = str(exc.reason) if exc.reason is not None else f"HTTP {exc.code}"
             raise ApiError(f"OneFlow request failed ({method} {target_url}): {reason}") from exc
         except URLError as exc:

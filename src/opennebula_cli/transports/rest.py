@@ -25,16 +25,17 @@ MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 class _RejectRedirects(HTTPRedirectHandler):
-    def redirect_request(
+    def http_error_302(
         self,
         req: Request,
         fp: Any,
         code: int,
         msg: str,
         headers: Any,
-        newurl: str,
-    ) -> Request | None:
+    ) -> None:
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 def _direct_opener(

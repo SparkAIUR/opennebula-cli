@@ -344,21 +344,7 @@ commands:
     args:
     - name: imageid
       type: str
-    options:
-    - name: datastore
-      aliases: [-d]
-      type: int
-    - name: no-nic
-      aliases: [--no_nic]
-      type: bool
-    - name: no-ip
-      aliases: [--no_ip]
-      type: bool
-    - name: name
-      type: str
-    - name: disk-id
-      aliases: [--disk_id]
-      type: int
+    options: []
     parity:
       status: deferred
       source: official-cli

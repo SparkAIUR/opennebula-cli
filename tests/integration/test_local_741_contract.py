@@ -25,6 +25,7 @@ from typer.testing import CliRunner
 
 from opennebula_cli.auth.models import ResolvedAuth
 from opennebula_cli.cli.app import app
+from opennebula_cli.compat.oneimage import main as oneimage
 from opennebula_cli.compat.onevm import main as onevm
 from opennebula_cli.config.models import ConnectionSettings, ResolvedConfig
 from opennebula_cli.sdk.client import OneClient
@@ -46,6 +47,7 @@ VM_XML = """<VM><ID>7</ID><NAME>e2e-741-vm</NAME><STATE>3</STATE><LCM_STATE>3</L
 IMAGE_XML = "<IMAGE><ID>13</ID><NAME>e2e-empty-template</NAME><STATE>1</STATE><TEMPLATE/></IMAGE>"
 VM_RESTORE_ERROR = "VM is not in POWEROFF state"
 REST_AUTH = "Basic " + b64encode(b"oneadmin:test-only").decode("ascii")
+MALFORMED_LOCATION = "https://[fixture-location-secret]/sink"
 GATEWAY_AUTH = "Basic " + b64encode(b"gateway:netrc-test-only").decode("ascii")
 PYONE_URL_AUTH = "Basic " + b64encode(b"url-user:p\xe9").decode("ascii")
 RAW_URL_AUTH = "Basic " + b64encode(b"url-user:p\xc3\xa9").decode("ascii")
@@ -81,9 +83,10 @@ def endpoint(
     calls: list[tuple[object, ...]] = []
 
     class Handler(SimpleXMLRPCRequestHandler):
-        def _redirect(self, status: int) -> None:
+        def _redirect(self, status: int, *, location: str | None = None) -> None:
             self.send_response(status)
-            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/sink")
+            target = location or f"http://localhost:{self.server.server_address[1]}/sink"
+            self.send_header("Location", target)
             self.end_headers()
 
         def _proxy_request(self) -> bool:
@@ -128,11 +131,7 @@ def endpoint(
                     status = int(self.path.rsplit("/", 1)[1])
                     self.send_response(status, "fixture-reason-secret")
                     if status == 302:
-                        port = self.server.server_address[1]
-                        self.send_header(
-                            "Location",
-                            f"http://localhost:{port}/sink?code=fixture-location-secret",
-                        )
+                        self.send_header("Location", MALFORMED_LOCATION)
                     self.send_header("X-Fixture-Gateway", "fixture-response-secret")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
@@ -174,7 +173,7 @@ def endpoint(
             if self._proxy_request():
                 return
             if self.path == "/redirect/service":
-                self._redirect(302)
+                self._redirect(302, location=MALFORMED_LOCATION)
                 return
             if urlsplit(self.path).path == "/sink":
                 calls.append(("rest-redirect", self.headers.get("Authorization")))
@@ -330,6 +329,7 @@ def test_images_with_empty_templates_can_be_listed_and_shown(client: OneClient) 
         ["7"],
         ["7", "--datastore=legacy-name", "--no-ip", "--disk-id", "1"],
         ["7", "-d", "2", "--no_ip", "--no_nic", "--disk_id=1"],
+        ["7", "--name", "--disk-id", "--disk_id=1", "--no-nic=false"],
     ],
 )
 def test_image_restore_refuses_default_and_selected_disk_before_rpc(
@@ -423,6 +423,11 @@ def test_existing_vmgroup_membership_failure_is_reported_without_replay(
             "cannot guarantee the recovery point",
         ),
         ("image", ["7", "--increment=99"], "rejects explicit increment selection"),
+        (
+            "image",
+            ["7", "--name", "--disk-id", "--disk_id=1", "--no-nic=false"],
+            "cannot guarantee the recovery point",
+        ),
         ("vm", ["7", "18", "--disk-id", "0"], "individual disk selection"),
         ("vm", ["--disk_id=0", "7", "18"], "individual disk selection"),
         ("vm", ["7", "18", "--increment=3"], "explicit increment selection"),
@@ -433,28 +438,47 @@ def test_cli_restore_refusals_before_any_rpc(
     runner: CliRunner,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     ambient_profile: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     family: str,
     args: list[str],
     error: str,
 ) -> None:
     url, _, calls = endpoint
-    result = runner.invoke(
-        app,
-        [
-            "--endpoint",
-            f"{url}/disconnect",
-            "--auth",
-            "literal:oneadmin:test-only",
-            "--backend",
-            "raw",
-            family,
-            "restore",
-            *args,
-        ],
-    )
+    options = [
+        "--endpoint",
+        f"{url}/disconnect",
+        "--auth",
+        "literal:oneadmin:test-only",
+        "--backend",
+        "raw",
+    ]
+    result = runner.invoke(app, [*options, family, "restore", *args])
     assert result.exit_code != 0
     assert error in result.output
+    if family == "image":
+        monkeypatch.setattr(sys, "argv", ["oneimage", *options, "restore", *args])
+        with pytest.raises(SystemExit) as wrapper_exit:
+            oneimage()
+        assert wrapper_exit.value.code == result.exit_code
+        assert error in capsys.readouterr().err
     assert calls == []
+
+
+def test_image_restore_help_explains_unavailability(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = runner.invoke(app, ["image", "restore", "--help"])
+    assert result.exit_code == 0, result.output
+    monkeypatch.setattr(sys, "argv", ["oneimage", "restore", "--help"])
+    with pytest.raises(SystemExit) as wrapper_exit:
+        oneimage()
+    assert wrapper_exit.value.code == 0
+    for output in (result.output, capsys.readouterr().out):
+        assert "Image restore is unavailable" in output
+        assert "--disk_id" not in output
+        assert "--disk-id" not in output
+        assert "--datastore" not in output
 
 
 @pytest.mark.parametrize(
@@ -660,6 +684,11 @@ contexts:
             assert calls == [("redirect-source", "one.system.version", "oneadmin:test-only")]
             calls.clear()
     assert receipt["rest"]["oneflow"]["list"] == ("unavailable" if redirect_flow else "pass")
+    if redirect_flow:
+        with pytest.raises(ApiError, match=r"^OneFlow request failed with HTTP 302\.$") as failure:
+            _validation_client(_config("named"), "raw").flow.run_official("list", [])
+        assert "fixture-location-secret" not in "".join(format_exception(failure.value))
+        assert failure.value.__cause__ is None
     oneform_result = (
         {"list": "skipped", "reason": "credentials_not_authorized"}
         if oneform_configured

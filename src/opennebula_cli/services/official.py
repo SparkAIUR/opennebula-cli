@@ -102,66 +102,30 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
     return ParsedArgs(positionals=positionals, options=options, flags=flags)
 
 
-def parse_restore_args(argv: list[str], family: str) -> ParsedArgs:
-    value_options: dict[str, str] = {}
-    switches: set[str] = set()
+def parse_vm_restore_args(argv: list[str]) -> ParsedArgs:
     vm_selectors = {
         "--increment": "explicit increment selection",
         "--disk-id": "individual disk selection",
         "--disk_id": "individual disk selection",
     }
-    if family == "image":
-        value_options = {
-            "--datastore": "datastore",
-            "-d": "datastore",
-            "--name": "name",
-            "--disk-id": "disk_id",
-            "--disk_id": "disk_id",
-        }
-        switches = {"--no-nic", "--no-ip", "--no_nic", "--no_ip"}
-
     parsed = ParsedArgs([], {}, set())
-    tokens = iter(argv)
-    for token in tokens:
+    for token in argv:
         if not token.startswith("-"):
             parsed.positionals.append(token)
             continue
 
-        option, separator, value = (
-            token.partition("=") if token.startswith("--") else (token, "", "")
-        )
-        if family == "image" and option == "--increment":
-            raise ApiError("image restore rejects explicit increment selection (--increment).")
-        if family == "vm" and (selector := vm_selectors.get(option)) is not None:
+        option = token.partition("=")[0] if token.startswith("--") else token
+        if (selector := vm_selectors.get(option)) is not None:
             raise UnsupportedCapabilityError(
                 f"VM restore does not support {selector} on the 7.0 and 7.4 profiles.",
                 method="one.vm.restore",
             )
-        if option in switches:
-            if separator:
-                raise ApiError(f"{family} restore {option} does not take a value.")
-            continue
+        raise ApiError(f"Unknown vm restore option: {option}.")
 
-        key = value_options.get(option)
-        if key is None:
-            raise ApiError(f"Unknown {family} restore option: {option}.")
-        if key in parsed.options:
-            raise ApiError(f"{family} restore accepts only one --{key.replace('_', '-')} value.")
-        if not separator:
-            value = next(tokens, "")
-        if not value or (
-            not separator and value.startswith("-") and not re.fullmatch(r"-[0-9]+", value)
-        ):
-            raise ApiError(f"{family} restore {option} requires a value.")
-        parsed.options[key] = value
-
-    if family == "image" and len(parsed.positionals) > 1:
-        raise ApiError("Usage: image restore <imageid>")
-    if family == "vm":
-        if len(parsed.positionals) != 2:
-            raise ApiError("Usage: vm restore <vmid> <imageid>")
-        _validate_restore_id(parsed.positionals[0], "VM ID")
-        _validate_restore_id(parsed.positionals[1], "image ID")
+    if len(parsed.positionals) != 2:
+        raise ApiError("Usage: vm restore <vmid> <imageid>")
+    _validate_restore_id(parsed.positionals[0], "VM ID")
+    _validate_restore_id(parsed.positionals[1], "image ID")
     return parsed
 
 
@@ -177,7 +141,8 @@ def _validate_restore_id(value: str, label: str) -> None:
 
 
 def reject_image_restore(argv: list[str]) -> Never:
-    parse_restore_args(argv, "image")
+    if any(token.partition("=")[0] == "--increment" for token in argv):
+        raise ApiError("image restore rejects explicit increment selection (--increment).")
     raise UnsupportedCapabilityError(
         "Image restore is unavailable for the 7.0 and 7.4 compatibility profiles "
         "because OpenNebula cannot guarantee the recovery point.",
@@ -459,7 +424,7 @@ def run_official_command(
     if (family, verb) == ("image", "restore"):
         reject_image_restore(argv)
     parsed = (
-        parse_restore_args(argv, "vm")
+        parse_vm_restore_args(argv)
         if (family, verb) == ("vm", "restore")
         else parse_official_args(argv)
     )
