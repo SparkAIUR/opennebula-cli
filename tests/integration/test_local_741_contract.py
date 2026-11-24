@@ -40,6 +40,7 @@ from opennebula_cli.sdk.exceptions import (
     UnsupportedCapabilityError,
 )
 from opennebula_cli.sdk.models.common import Ack
+from opennebula_cli.transports.pyone_adapter import PyoneTransport
 from tools.validate_readonly_context import _config, _validation_client, validate
 
 VM_XML = """<VM><ID>7</ID><NAME>e2e-741-vm</NAME><STATE>3</STATE><LCM_STATE>3</LCM_STATE>
@@ -1158,6 +1159,68 @@ def loopback_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
 
 
+@pytest.mark.parametrize("route", ["raw", "auto", "literal"])
+def test_required_context_raw_restore_uses_canonical_authority(
+    runner: CliRunner,
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    loopback_dns: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    url, _, calls = endpoint
+    port = urlsplit(url).port
+    raw_target = "/gateway/%6Frigin?route=blue%2Dops"
+    auth_config = tmp_path / "auth.yaml"
+    auth_config.write_text(
+        f"""current_context: staging
+contexts:
+  - name: staging
+    endpoint: http://url-user:p%C3%A9@faß.test:{port}{raw_target}
+    auth:
+      username: oneadmin
+      password: test-only
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENNEBULA_CLI_AUTH_CONFIG", str(auth_config))
+    monkeypatch.setattr(
+        "opennebula_cli.config.loader.default_config_path", lambda: tmp_path / "absent.toml"
+    )
+    if route == "auto":
+        supports = PyoneTransport.supports
+
+        def supports_without_restore(transport: PyoneTransport, method: str) -> bool:
+            return method != "one.vm.restore" and supports(transport, method)
+
+        monkeypatch.setattr(PyoneTransport, "supports", supports_without_restore)
+    backend = "auto" if route == "auto" else "raw"
+    options = ["--context", "staging", "--require-context", "staging", "--backend", backend]
+    command = (
+        [
+            "raw", "call", "one.vm.restore", "--json-args-text", "[7,18,-1,-1]",
+            "--i-understand-this-is-unsafe",
+        ]
+        if route == "literal"
+        else ["vm", "restore", "7", "18"]
+    )
+    result = runner.invoke(app, [*options, *command])
+    assert result.exit_code == 0, result.output
+
+    authority = f"{IDNA_HOST}:{port}"
+    raw_gateway = ("origin", authority, RAW_URL_AUTH, raw_target)
+    versions = {
+        "literal": [],
+        "raw": [(*raw_gateway, "one.system.version", "oneadmin:test-only")],
+        "auto": [(
+            "origin", authority, PYONE_URL_AUTH, "/gateway/origin?route=blue-ops",
+            "one.system.version", "oneadmin:test-only",
+        )],
+    }
+    restore = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
+    assert calls == [*versions[route], (*raw_gateway, *restore), restore]
+
+
 @pytest.mark.parametrize(
     "flow_suffix,flow_target",
     [
@@ -1538,27 +1601,38 @@ def test_direct_clients_preserve_dns_authority_and_verify_hostname(
                 )
             if check_sibling_validators:
                 raw_validator = _validation_client(config, "raw")
+                raw_restore = OneClient._from_config(
+                    config, backend="raw", direct="context-restore"
+                )
                 if subject_alt_name == "DNS:cloud.test":
                     assert raw_validator.server_info().version == "7.4.2"
                     assert raw_validator.flow.run_official("list", []) == []
+                    assert raw_restore.vm.run_official("restore", ["7", "18"]) == Ack(
+                        resource="vm", id=7, action="restore"
+                    )
                 else:
                     with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
                         raw_validator.server_info()
                     with pytest.raises(ApiError, match="CERTIFICATE_VERIFY_FAILED"):
                         raw_validator.flow.run_official("list", [])
+                    with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
+                        raw_restore.vm.run_official("restore", ["7", "18"])
         finally:
             server.shutdown()
             thread.join(timeout=5)
 
     attempts = 3 if subject_alt_name == "DNS:other.test" else 2
     if check_sibling_validators:
-        attempts += 2
+        attempts += 3
     assert lookups == [dns_name] * attempts
     assert tls_names == ["cloud.test"] * attempts
     successful = {"DNS:cloud.test": 2, "DNS:other.test": 1, None: 0}
     expected_requests = [(authority, "/RPC2", "http/1.1")] * successful[subject_alt_name]
     if check_sibling_validators and subject_alt_name == "DNS:cloud.test":
-        expected_requests.extend([(authority, "/RPC2", None), (authority, "/service", "http/1.1")])
+        expected_requests.extend([
+            (authority, "/RPC2", None), (authority, "/service", "http/1.1"),
+            (authority, "/RPC2", None),
+        ])
     assert requests == expected_requests
 
 

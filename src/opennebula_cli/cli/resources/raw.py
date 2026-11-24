@@ -74,7 +74,9 @@ def raw_call(
     try:
         bind_context = state.require_context is not None and is_whole_vm_restore(method, args)
         config = state.resolve_config(bind_required_context=bind_context)
-        raw_client = OneClient.from_config(config, backend="raw")
+        raw_client = OneClient._from_config(
+            config, backend="raw", direct="context-restore" if bind_context else None
+        )
         state.render(raw_client.raw.call(method, args), resource="raw")
     except Exception as exc:
         raise_cli_error(exc)

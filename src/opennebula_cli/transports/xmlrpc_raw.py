@@ -59,11 +59,11 @@ class _TimedSafeTransport(xmlrpc.client.SafeTransport):
             if host == cached_host and isinstance(cached_connection, HTTPSConnection):
                 return cached_connection
             authority, self._extra_headers, _ = self.get_host_info(host)
-            connection = _AbsoluteDnsHTTPSConnection(
+            absolute_connection = _AbsoluteDnsHTTPSConnection(
                 authority, timeout=self._timeout, context=self.context
             )
-            self._connection = host, connection
-            return connection
+            self._connection = host, absolute_connection
+            return absolute_connection
         connection = super().make_connection(host)
         connection.timeout = self._timeout
         return connection

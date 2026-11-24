@@ -56,7 +56,7 @@ def build_transport(
             timeout=config.connection.timeout,
             verify_ssl=config.connection.verify_ssl,
             cert_dir=config.connection.cert_dir,
-            _canonical=_direct == "validation",
+            _canonical=_direct in {"validation", "context-restore"},
         )
 
     selected: OpenNebulaTransport
