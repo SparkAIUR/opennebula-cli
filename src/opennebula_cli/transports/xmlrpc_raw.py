@@ -7,7 +7,7 @@ import re
 import ssl
 import xmlrpc.client
 from http.client import HTTPConnection, HTTPSConnection
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree
 
 from opennebula_cli.config.endpoints import split_endpoint
@@ -20,6 +20,9 @@ from opennebula_cli.sdk.exceptions import (
 )
 from opennebula_cli.transports.methods import uses_read_transport
 from opennebula_cli.transports.rest import _prepare_direct_url
+
+if TYPE_CHECKING:
+    from _typeshed import SizedBuffer
 
 METHOD_PATTERN = re.compile(r"^one(?:\.[a-z][a-z0-9_]*){2,3}$")
 
@@ -48,12 +51,25 @@ class _TimedSafeTransport(xmlrpc.client.SafeTransport):
         return connection
 
 
+def _single_request_and_close(
+    self: xmlrpc.client.Transport,
+    host: str | tuple[str, dict[str, str]],
+    handler: str,
+    request_body: SizedBuffer,
+    verbose: bool = False,
+) -> tuple[Any, ...]:
+    try:
+        return self.single_request(host, handler, request_body, verbose)
+    finally:
+        self.close()
+
+
 class _SingleRequestTransport(_TimedTransport):
-    request = xmlrpc.client.Transport.single_request
+    request = _single_request_and_close
 
 
 class _SingleRequestSafeTransport(_TimedSafeTransport):
-    request = xmlrpc.client.Transport.single_request
+    request = _single_request_and_close
 
 
 class RawXmlRpcTransport:

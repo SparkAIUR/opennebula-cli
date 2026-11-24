@@ -464,6 +464,74 @@ def test_raw_restore_is_submitted_once_after_response_connection_closes(
     assert calls == [expected]
 
 
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_raw_mutations_use_fresh_connections_after_server_idle_close(
+    scheme: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expire_connection = Event()
+    first_connection_closed = Event()
+    calls: list[tuple[object, ...]] = []
+
+    class Handler(SimpleXMLRPCRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            super().do_POST()
+            self.wfile.flush()
+            if len(calls) == 1:
+                expire_connection.wait(timeout=5)
+            self.close_connection = True
+
+    class Server(SimpleXMLRPCServer):
+        def shutdown_request(self, request: socket.socket) -> None:
+            super().shutdown_request(request)
+            if len(calls) == 1:
+                first_connection_closed.set()
+
+    def restore(session: str, vm_id: int, *args: object) -> list[object]:
+        calls.append((session, vm_id, *args))
+        return [True, vm_id, 0]
+
+    with Server(("127.0.0.1", 0), Handler, logRequests=False) as server:
+        if scheme == "https":
+            cert, key = tmp_path / "gateway.pem", tmp_path / "gateway.key"
+            _make_loopback_cert(cert, key, tmp_path)
+            monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert, key)
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        server.register_function(restore, "one.vm.restore")
+        host, port = server.server_address
+        config = ResolvedConfig(
+            connection=ConnectionSettings(endpoint=f"{scheme}://{host}:{port}", timeout=2),
+            auth=ResolvedAuth(
+                username="oneadmin",
+                secret="test-only",
+                source="test",
+                raw_session="oneadmin:test-only",
+            ),
+        )
+        client = OneClient.from_config(config, backend="raw")
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        try:
+            assert client.vm.run_official("restore", ["7", "18"]) == Ack(
+                resource="vm", id=7, action="restore"
+            )
+            expire_connection.set()
+            assert first_connection_closed.wait(timeout=5)
+            assert client.raw.call("one.vm.restore", [8, 18, -1, -1]).result == 8
+        finally:
+            expire_connection.set()
+            server.shutdown()
+            thread.join(timeout=5)
+
+    assert calls == [
+        ("oneadmin:test-only", 7, 18, -1, -1),
+        ("oneadmin:test-only", 8, 18, -1, -1),
+    ]
+
+
 @pytest.mark.parametrize("redirect_flow", [False, True], ids=["direct", "redirected-flow"])
 @pytest.mark.parametrize("oneform_configured", [False, True], ids=["no-oneform", "oneform"])
 def test_readonly_validation_uses_named_context_for_rpc_and_rest(
