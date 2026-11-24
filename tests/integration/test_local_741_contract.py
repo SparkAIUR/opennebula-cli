@@ -179,16 +179,19 @@ def endpoint(
                 calls.append(("rest-redirect", self.headers.get("Authorization")))
             if self.path.startswith("/oneform/"):
                 calls.append(("oneform-request", self.headers.get("Authorization")))
-            if self.path == "/gateway/origin/service":
+            if self.path == "/gateway/%6Frigin/service":
                 calls.append(
-                    ("flow-origin", self.headers["Host"], self.headers.get("Authorization"))
+                    (
+                        "flow-origin", self.headers["Host"], self.headers.get("Authorization"),
+                        self.requestline.split()[1],
+                    )
                 )
             if self.headers.get("Authorization") != REST_AUTH:
                 self.send_error(401)
                 return
             payloads = {
                 "/service": b'{"DOCUMENT_POOL": {}}',
-                "/gateway/origin/service": b'{"DOCUMENT_POOL": {}}',
+                "/gateway/%6Frigin/service": b'{"DOCUMENT_POOL": {}}',
                 "/sink": b'{"DOCUMENT_POOL": {}}',
             }
             payload = payloads.get(self.path)
@@ -312,6 +315,30 @@ def test_patch_versions_negotiate_the_74_profile_and_read_vm(
     assert client.server_info().version == endpoint[1]
     assert client.vm.show(7).state == "ACTIVE"
     assert client.vm.show(7).lcm_state == "RUNNING"
+
+
+@pytest.mark.parametrize("backend", ["pyone", "auto"])
+def test_ordinary_pyone_negotiates_over_xmlrpc_with_ambient_grpc(
+    endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    url, version, calls = endpoint
+    monkeypatch.setenv("ONEAPI_PROTOCOL", "grpc")
+    config = ResolvedConfig(
+        connection=ConnectionSettings(endpoint=f"{url}/gateway/origin"),
+        auth=ResolvedAuth(
+            username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
+        ),
+    )
+    info = OneClient.from_config(config, backend=backend).server_info()
+    assert (info.version, info.transport) == (version, "pyone")
+    assert calls == [
+        (
+            "origin", urlsplit(url).netloc, None, "/gateway/origin", "one.system.version",
+            "oneadmin:test-only",
+        )
+    ]
 
 
 @pytest.mark.parametrize("backend", ["pyone", "auto"])
@@ -992,7 +1019,7 @@ def test_pinned_clients_share_origin_with_backend_native_auth(
     gateway_url = f"{gateway}{native_target}"
     config = ResolvedConfig(
         connection=ConnectionSettings(
-            endpoint=gateway_url, service_endpoints={"oneflow": f"{gateway}/gateway/origin"}
+            endpoint=gateway_url, service_endpoints={"oneflow": f"{gateway}/gateway/%6Frigin"}
         ),
         auth=ResolvedAuth(
             username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
@@ -1016,7 +1043,7 @@ def test_pinned_clients_share_origin_with_backend_native_auth(
         restore,
         ("origin", authority, PYONE_URL_AUTH, pyone_target, *version_request),
         ("origin", authority, RAW_URL_AUTH, native_target, *version_request),
-        ("flow-origin", authority, REST_AUTH),
+        ("flow-origin", authority, REST_AUTH, "/gateway/%6Frigin/service"),
     ]
 
 

@@ -152,8 +152,6 @@ class OneFlowService:
         query: Mapping[str, str] | None = None,
     ) -> object:
         base_url = self._server_url(parsed)
-        if self._direct:
-            base_url, _ = _prepare_direct_url(base_url, use_url_auth=False)
         target_url = self._build_url(base_url, path, query)
         payload = json.dumps(json_body).encode("utf-8") if json_body is not None else None
 
@@ -214,7 +212,12 @@ class OneFlowService:
         return f"{parsed_endpoint.scheme}://{parsed_endpoint.hostname}:2474".rstrip("/")
 
     def _build_url(self, base_url: str, path: str, query: Mapping[str, str] | None) -> str:
-        parsed = urlparse(f"{base_url.rstrip('/')}/{path.lstrip('/')}")
+        target = f"{base_url.rstrip('/')}/{path.lstrip('/')}"
+        if self._direct:
+            canonical, _ = _prepare_direct_url(base_url, use_url_auth=False)
+            parsed = urlparse(target)._replace(netloc=split_endpoint(canonical).netloc, fragment="")
+        else:
+            parsed = urlparse(target)
         items = list(parse_qsl(parsed.query, keep_blank_values=True))
         if query:
             items.extend((str(key), str(value)) for key, value in query.items())

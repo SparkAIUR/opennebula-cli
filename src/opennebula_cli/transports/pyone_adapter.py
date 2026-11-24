@@ -149,7 +149,7 @@ class PyoneTransport:
         except ImportError as exc:  # pragma: no cover - dependency error is environment-specific
             raise ConnectionError("pyone is not installed.") from exc
 
-        kwargs: dict[str, object] = {"session": session}
+        kwargs: dict[str, object] = {"session": session, "protocol": "xmlrpc"}
         parameters = inspect.signature(pyone.OneServer).parameters
         if "https_verify" in parameters:
             kwargs["https_verify"] = verify_ssl
@@ -161,7 +161,7 @@ class PyoneTransport:
             endpoint = parsed.geturl()
 
         def direct_client() -> Any:
-            client = pyone.OneServer(endpoint, protocol="xmlrpc", **kwargs)
+            client = pyone.OneServer(endpoint, **kwargs)
             validation = _direct == "validation"
             transport = _DirectXmlRpcTransport(
                 configured_endpoint,
