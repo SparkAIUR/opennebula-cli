@@ -8,11 +8,11 @@ import os
 import re
 import ssl
 import xmlrpc.client
-from functools import cached_property
-from http.client import IncompleteRead
+from functools import cached_property, partial
+from http.client import HTTPS_PORT, HTTPConnection, HTTPResponse, IncompleteRead
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.error import HTTPError, URLError
-from urllib.request import Request
+from urllib.request import HTTPSHandler, Request
 
 from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.sdk.exceptions import (
@@ -30,6 +30,29 @@ if TYPE_CHECKING:
 
 
 DirectPurpose = Literal["validation", "restore"]
+
+
+class _AbsoluteDnsHTTPSConnection(HTTPConnection):
+    default_port = HTTPS_PORT
+
+    def __init__(self, host: str, *, timeout: float | None, context: ssl.SSLContext) -> None:
+        super().__init__(host, timeout=timeout)
+        self._tls_context = context
+
+    def connect(self) -> None:
+        super().connect()
+        assert self.sock is not None
+        self.sock = self._tls_context.wrap_socket(self.sock, server_hostname=self.host.rstrip("."))
+
+
+class _AbsoluteDnsHTTPSHandler(HTTPSHandler):
+    def __init__(self, context: ssl.SSLContext) -> None:
+        super().__init__(context=context)
+        self._tls_context = context
+
+    def https_open(self, req: Request) -> HTTPResponse:
+        connection = partial(_AbsoluteDnsHTTPSConnection, context=self._tls_context)
+        return self.do_open(connection, req)
 
 
 class _DirectXmlRpcTransport(xmlrpc.client.Transport):
@@ -91,7 +114,15 @@ class _DirectXmlRpcTransport(xmlrpc.client.Transport):
         )
         if authorization is not None:
             request.add_header("Authorization", authorization)
-        with _direct_opener(self._ssl_context()).open(request, timeout=self._timeout) as response:
+        context = self._ssl_context()
+        hostname = split_endpoint(url).hostname
+        https_handler = (
+            _AbsoluteDnsHTTPSHandler(context)
+            if context is not None and hostname and hostname.endswith(".")
+            else None
+        )
+        opener = _direct_opener(context, https_handler=https_handler)
+        with opener.open(request, timeout=self._timeout) as response:
             parser, unmarshaller = self.getparser()
             parser.feed(response.read())
             parser.close()

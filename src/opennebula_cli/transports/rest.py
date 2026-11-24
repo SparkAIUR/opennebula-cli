@@ -37,8 +37,12 @@ class _RejectRedirects(HTTPRedirectHandler):
         return None
 
 
-def _direct_opener(context: ssl.SSLContext | None) -> OpenerDirector:
-    return build_opener(ProxyHandler({}), _RejectRedirects(), HTTPSHandler(context=context))
+def _direct_opener(
+    context: ssl.SSLContext | None, *, https_handler: HTTPSHandler | None = None
+) -> OpenerDirector:
+    return build_opener(
+        ProxyHandler({}), _RejectRedirects(), https_handler or HTTPSHandler(context=context)
+    )
 
 
 def _prepare_direct_url(

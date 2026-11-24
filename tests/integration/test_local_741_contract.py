@@ -962,7 +962,9 @@ def test_documented_reads_keep_transport_behavior_without_expanding_policy(
         assert calls == []
 
 
-def _make_loopback_cert(cert: Path, key: Path, tmp_path: Path) -> None:
+def _make_loopback_cert(
+    cert: Path, key: Path, tmp_path: Path, *, subject_alt_name: str = "IP:127.0.0.1"
+) -> None:
     openssl = shutil.which("openssl")
     if openssl is None:
         pytest.skip("openssl is required to generate loopback test certificates")
@@ -983,7 +985,7 @@ def _make_loopback_cert(cert: Path, key: Path, tmp_path: Path) -> None:
             "-subj",
             f"/CN={cert.stem}",
             "-addext",
-            "subjectAltName=IP:127.0.0.1",
+            f"subjectAltName={subject_alt_name}",
             "-addext",
             "basicConstraints=critical,CA:TRUE",
             "-keyout",
@@ -994,6 +996,78 @@ def _make_loopback_cert(cert: Path, key: Path, tmp_path: Path) -> None:
         check=True,
         capture_output=True,
     )
+
+
+@pytest.mark.parametrize("certificate_name", ["cloud.test", "other.test"])
+def test_pinned_pyone_verifies_absolute_dns_tls_identity(
+    certificate_name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cert, key = tmp_path / "gateway.pem", tmp_path / "gateway.key"
+    _make_loopback_cert(cert, key, tmp_path, subject_alt_name=f"DNS:{certificate_name}")
+    monkeypatch.setenv("ONEAPI_PROTOCOL", "xmlrpc")
+    monkeypatch.setenv("NETRC", str(tmp_path / "absent-netrc"))
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(cert))
+    absolute_name = "cloud.test."
+    lookups: list[str] = []
+    tls_names: list[str | None] = []
+    requests: list[tuple[str, str]] = []
+    getaddrinfo = socket.getaddrinfo
+
+    def resolve(host: str, port: int, *args: int, **kwargs: int) -> object:
+        lookups.append(host)
+        if host != absolute_name:
+            raise socket.gaierror(socket.EAI_NONAME, f"Unexpected test hostname: {host}")
+        return getaddrinfo("127.0.0.1", port, *args, **kwargs)
+
+    def record_sni(_socket: ssl.SSLSocket, name: str | None, _context: ssl.SSLContext) -> None:
+        tls_names.append(name)
+
+    class Handler(SimpleXMLRPCRequestHandler):
+        def do_POST(self) -> None:
+            requests.append((self.headers["Host"], self.path))
+            super().do_POST()
+
+    with SimpleXMLRPCServer(("127.0.0.1", 0), Handler, logRequests=False) as server:
+        server.register_function(lambda _session: [True, "7.4.2", 0], "one.system.version")
+        server.register_function(lambda *_args: [True, 7, 0], "one.vm.restore")
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        tls.sni_callback = record_sni
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        authority = f"{absolute_name}:{server.server_address[1]}"
+        config = ResolvedConfig(
+            connection=ConnectionSettings(endpoint=f"https://{authority}/RPC2"),
+            auth=ResolvedAuth(
+                username="oneadmin",
+                secret="test-only",
+                source="test",
+                raw_session="oneadmin:test-only",
+            ),
+        )
+        validator = _validation_client(config, "pyone")
+        client = OneClient.from_config(config, backend="pyone")
+        monkeypatch.setattr(socket, "getaddrinfo", resolve)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        try:
+            if certificate_name == "cloud.test":
+                assert validator.server_info().version == "7.4.2"
+                assert client.vm.run_official("restore", ["7", "18"]) == Ack(
+                    resource="vm", id=7, action="restore"
+                )
+            else:
+                with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
+                    validator.server_info()
+                with pytest.raises(TlsError, match="CERTIFICATE_VERIFY_FAILED"):
+                    client.vm.run_official("restore", ["7", "18"])
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+    assert lookups == [absolute_name, absolute_name]
+    assert tls_names == ["cloud.test", "cloud.test"]
+    assert requests == ([(authority, "/RPC2")] * 2 if certificate_name == "cloud.test" else [])
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
