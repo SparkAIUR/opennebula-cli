@@ -226,11 +226,12 @@ class PyoneTransport:
             ) from exc
         except HTTPError as exc:
             exc.close()
+            message = f"XML-RPC HTTP error {exc.code}."
             if exc.code == 401:
-                raise AuthError(str(exc), method=method, transport=self.name) from exc
+                raise AuthError(message, method=method, transport=self.name) from None
             if 300 <= exc.code < 400:
-                raise ConnectionError(str(exc), method=method, transport=self.name) from exc
-            raise ApiError(str(exc), method=method, transport=self.name) from exc
+                raise ConnectionError(message, method=method, transport=self.name) from None
+            raise ApiError(message, method=method, transport=self.name) from None
         except ConnectionError:
             raise
         except IncompleteRead:

@@ -111,6 +111,7 @@ def endpoint(
                 "/sink",
                 "/retry-read",
                 "/truncated",
+                "/gateway/302",
                 "/gateway/401",
                 "/gateway/500",
                 "/gateway/netrc",
@@ -122,9 +123,16 @@ def endpoint(
                 if self.path.startswith("/redirect/"):
                     calls.append(("redirect-source", method, *args))
                     self._redirect(int(self.path.rsplit("/", 1)[1]))
-                elif self.path in {"/gateway/401", "/gateway/500"}:
+                elif self.path in {"/gateway/302", "/gateway/401", "/gateway/500"}:
                     calls.append((method, *args))
-                    self.send_response(int(self.path.rsplit("/", 1)[1]))
+                    status = int(self.path.rsplit("/", 1)[1])
+                    self.send_response(status, "fixture-reason-secret")
+                    if status == 302:
+                        port = self.server.server_address[1]
+                        self.send_header(
+                            "Location",
+                            f"http://localhost:{port}/sink?code=fixture-location-secret",
+                        )
                     self.send_header("X-Fixture-Gateway", "fixture-response-secret")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
@@ -168,7 +176,7 @@ def endpoint(
             if self.path == "/redirect/service":
                 self._redirect(302)
                 return
-            if self.path == "/sink":
+            if urlsplit(self.path).path == "/sink":
                 calls.append(("rest-redirect", self.headers.get("Authorization")))
             if self.path.startswith("/oneform/"):
                 calls.append(("oneform-request", self.headers.get("Authorization")))
@@ -724,12 +732,14 @@ def test_cli_vm_restore_rejects_version_redirect_before_the_mutation(
 
 @pytest.mark.parametrize(
     "status,error,exit_code",
-    [(401, AuthError, 10), (500, ApiError, 12)],
+    [(302, ConnectionError, 11), (401, AuthError, 10), (500, ApiError, 12)],
 )
-def test_pinned_pyone_reports_gateway_errors(
+def test_pinned_pyone_reports_redacted_gateway_errors(
     runner: CliRunner,
     ambient_profile: None,
     endpoint: tuple[str, str, list[tuple[object, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     status: int,
     error: type[Exception],
     exit_code: int,
@@ -742,21 +752,37 @@ def test_pinned_pyone_reports_gateway_errors(
             username="oneadmin", secret="test-only", source="test", raw_session="oneadmin:test-only"
         ),
     )
-    with pytest.raises(error, match=str(status)):
+    with pytest.raises(error, match=str(status)) as version_failure:
         _validation_client(config, "pyone").server_info()
-    with pytest.raises(error, match=str(status)):
+    with pytest.raises(error, match=str(status)) as restore_failure:
         OneClient.from_config(config, backend="pyone").vm.run_official("restore", ["7", "18"])
-    result = runner.invoke(
-        app,
-        [
-            "--endpoint", gateway_url, "--auth", "literal:oneadmin:test-only",
-            "--backend", "auto", "vm", "restore", "7", "18",
-        ],
-    )
+    options = [
+        "--endpoint", gateway_url, "--auth", "literal:oneadmin:test-only", "--backend", "auto",
+    ]
+    result = runner.invoke(app, [*options, "--output", "json", "vm", "restore", "7", "18"])
     assert result.exit_code == exit_code, result.output
+    monkeypatch.setattr(sys, "argv", ["onevm", *options, "restore", "7", "18"])
+    with pytest.raises(SystemExit) as wrapper_exit:
+        onevm()
+    assert wrapper_exit.value.code == exit_code
+
+    output = [result.output, capsys.readouterr().err]
+    for failure in (version_failure, restore_failure):
+        assert failure.value.__cause__ is None
+        output.append("".join(format_exception(failure.value)))
+    for text in output:
+        assert f"XML-RPC HTTP error {status}." in text
+        for secret in (
+            gateway_url,
+            "fixture-reason-secret",
+            "fixture-location-secret",
+            "fixture-response-secret",
+        ):
+            assert secret not in text
     assert calls == [
         ("one.system.version", "oneadmin:test-only"),
         ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1),
+        ("one.system.version", "oneadmin:test-only"),
         ("one.system.version", "oneadmin:test-only"),
     ]
 
