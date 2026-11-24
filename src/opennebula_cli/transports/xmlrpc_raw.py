@@ -88,11 +88,17 @@ class RawXmlRpcTransport:
         self._session = session
         headers: tuple[tuple[str, str], ...] = ()
         if _canonical:
-            endpoint, authorization = _prepare_direct_url(
-                endpoint, default_path="/RPC2"
+            canonical_endpoint, _ = _prepare_direct_url(
+                endpoint, default_path="/RPC2", use_url_auth=False
             )
-            if authorization is not None:
-                headers = (("Authorization", authorization),)
+            try:
+                _, native_headers, _ = xmlrpc.client.Transport().get_host_info(
+                    split_endpoint(endpoint).netloc
+                )
+            except UnicodeError:
+                raise ConnectionError("Invalid direct endpoint URL.") from None
+            headers = tuple(native_headers)
+            endpoint = canonical_endpoint
         if split_endpoint(endpoint).scheme == "https":
             context = ssl.create_default_context()
             if cert_dir:

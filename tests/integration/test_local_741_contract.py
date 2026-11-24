@@ -47,7 +47,8 @@ IMAGE_XML = "<IMAGE><ID>13</ID><NAME>e2e-empty-template</NAME><STATE>1</STATE><T
 VM_RESTORE_ERROR = "VM is not in POWEROFF state"
 REST_AUTH = "Basic " + b64encode(b"oneadmin:test-only").decode("ascii")
 GATEWAY_AUTH = "Basic " + b64encode(b"gateway:netrc-test-only").decode("ascii")
-URL_AUTH = "Basic " + b64encode(b"url-user:p\xe9").decode("ascii")
+PYONE_URL_AUTH = "Basic " + b64encode(b"url-user:p\xe9").decode("ascii")
+RAW_URL_AUTH = "Basic " + b64encode(b"url-user:p\xc3\xa9").decode("ascii")
 IDNA_HOST = "xn--fa-hia.test"
 REPLICATION_INDEX = str(1 << 42)
 DOCUMENTED_READ_CALLS = (
@@ -801,7 +802,7 @@ def loopback_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
 
 
-def test_pinned_clients_share_requests_origin_and_explicit_auth(
+def test_pinned_clients_share_origin_with_backend_native_auth(
     endpoint: tuple[str, str, list[tuple[object, ...]]],
     loopback_dns: None,
 ) -> None:
@@ -826,13 +827,13 @@ def test_pinned_clients_share_requests_origin_and_explicit_auth(
     assert _validation_client(config, "raw").flow.run_official("list", []) == []
 
     authority = f"{IDNA_HOST}:{port}"
-    version_request = ("origin", authority, URL_AUTH, "one.system.version", "oneadmin:test-only")
+    version_request = ("one.system.version", "oneadmin:test-only")
     restore = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
     assert calls == [
-        ("origin", authority, URL_AUTH, *restore),
+        ("origin", authority, PYONE_URL_AUTH, *restore),
         restore,
-        version_request,
-        version_request,
+        ("origin", authority, PYONE_URL_AUTH, *version_request),
+        ("origin", authority, RAW_URL_AUTH, *version_request),
         ("flow-origin", authority, REST_AUTH),
     ]
 
@@ -921,10 +922,9 @@ def test_raw_restore_entrypoints_preserve_native_url_auth(
         onevm()
     assert exit_info.value.code == 0
 
-    native_auth = "Basic " + b64encode("url-user:pé".encode()).decode("ascii")
-    version = ("origin", authority, native_auth, "one.system.version", "oneadmin:test-only")
+    version = ("origin", authority, RAW_URL_AUTH, "one.system.version", "oneadmin:test-only")
     restore = ("one.vm.restore", "oneadmin:test-only", 7, 18, -1, -1)
-    submission = ("origin", authority, native_auth, *restore)
+    submission = ("origin", authority, RAW_URL_AUTH, *restore)
     assert calls == [
         submission, restore,
         version, submission, restore,
