@@ -19,7 +19,7 @@ TransportMode = Literal["auto", "uds", "tcp"]
 VALID_TRANSPORTS: tuple[TransportMode, ...] = ("auto", "uds", "tcp")
 
 
-def _env_float(name: str, default: float) -> float:
+def _env_float(name: str, default: float, *, allow_zero: bool = False) -> float:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
@@ -27,7 +27,10 @@ def _env_float(name: str, default: float) -> float:
         value = float(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be a valid number, got {raw!r}.") from exc
-    if value <= 0:
+    if allow_zero:
+        if value < 0:
+            raise ValueError(f"{name} must be >= 0, got {raw!r}.")
+    elif value <= 0:
         raise ValueError(f"{name} must be greater than zero, got {raw!r}.")
     return value
 
@@ -145,7 +148,7 @@ class McpConfig(BaseModel):
         resolved_cache_ttl = (
             float(cache_ttl)
             if cache_ttl is not None
-            else _env_float("OPENNEBULA_MCP_CACHE_TTL", 10.0)
+            else _env_float("OPENNEBULA_MCP_CACHE_TTL", 10.0, allow_zero=True)
         )
         if resolved_idle <= 0:
             raise ValueError("idle_timeout must be greater than zero.")

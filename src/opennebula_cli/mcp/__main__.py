@@ -223,7 +223,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 
     # Check optional [mcp] dependencies cleanly unless merely asking for help/version.
-    if not any(tok in {"-h", "--help"} for tok in raw_argv):
+    if not any(tok in {"-h", "--help"} for tok in raw_argv) and not (
+        raw_argv and raw_argv[0] == "version"
+    ):
         _require_mcp_extra()
 
     if raw_argv and raw_argv[0] in _SUBCOMMANDS:

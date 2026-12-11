@@ -24,10 +24,10 @@ from opennebula_cli.sdk.exceptions import OpenNebulaError
 
 OpStatus = Literal["pending", "running", "succeeded", "failed", "timed_out"]
 
-_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-+/=]+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"((?:Bearer|Basic)\s+)[A-Za-z0-9._\-+/=]+", re.IGNORECASE)
 _LITERAL_AUTH_RE = re.compile(r"(literal:)([^:\s]+):([^\s,;\"']+)", re.IGNORECASE)
 _KV_SECRET_RE = re.compile(
-    r"((?:password|passwd|token|secret|auth|api_key|apikey)\s*[=:]\s*)([^\s,;\"']+)",
+    r'(["\']?(?:password|passwd|token|secret|auth|api_key|apikey)["\']?\s*[=:]\s*["\']?)([^\s,;\"\'\}]+)',
     re.IGNORECASE,
 )
 _URL_CREDS_RE = re.compile(r"(https?://)([^:@/\s]+):([^@/\s]+)@", re.IGNORECASE)
@@ -158,6 +158,18 @@ class McpStateStore:
         self._lock = threading.RLock()
         self._initialized = False
 
+    def _chmod_db_files(self) -> None:
+        for path in (
+            self.db_path,
+            Path(f"{self.db_path}-wal"),
+            Path(f"{self.db_path}-shm"),
+        ):
+            if path.exists():
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+
     def _connect(self) -> sqlite3.Connection:
         ensure_private_dir(self.db_path.parent)
         ensure_private_dir(self.backups_dir)
@@ -168,13 +180,10 @@ class McpStateStore:
             check_same_thread=False,
         )
         conn.row_factory = sqlite3.Row
-        try:
-            os.chmod(self.db_path, 0o600)
-        except OSError:
-            pass
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA busy_timeout=30000;")
         conn.execute("PRAGMA synchronous=NORMAL;")
+        self._chmod_db_files()
         return conn
 
     @contextmanager
@@ -188,6 +197,7 @@ class McpStateStore:
                 yield conn
                 if write:
                     conn.execute("COMMIT")
+                    self._chmod_db_files()
             except BaseException:
                 if write:
                     try:
@@ -221,6 +231,8 @@ class McpStateStore:
                     );
                     CREATE INDEX IF NOT EXISTS idx_leases_resource_active
                         ON leases(resource_key, released_at, expires_at);
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_leases_active_unique
+                        ON leases(resource_key) WHERE released_at IS NULL;
 
                     CREATE TABLE IF NOT EXISTS ops (
                         op_id TEXT PRIMARY KEY,
@@ -271,10 +283,7 @@ class McpStateStore:
                     );
                     """
                 )
-                try:
-                    os.chmod(self.db_path, 0o600)
-                except OSError:
-                    pass
+                self._chmod_db_files()
                 self._initialized = True
             finally:
                 conn.close()
@@ -693,7 +702,7 @@ class McpStateStore:
                 params.append(last_lcm_state)
             if error is not None:
                 sets.append("error = ?")
-                params.append(error)
+                params.append(redact_secrets(error))
             if result_json is not None:
                 sets.append("result_json = ?")
                 params.append(result_json)
@@ -706,6 +715,53 @@ class McpStateStore:
             if row is None:
                 raise KeyError(f"Operation '{op_id}' was not found.")
             return self._row_to_op(row)
+
+    def transition_op(
+        self,
+        op_id: str,
+        *,
+        status: OpStatus | None = None,
+        last_state: str | None = None,
+        last_lcm_state: str | None = None,
+        error: str | None = None,
+        result_json: str | None = None,
+        completed_at: float | None = None,
+    ) -> tuple[OpRecord, bool]:
+        """Atomically update an op only if it is still active (`pending` or `running`)."""
+
+        now = time.time()
+        with self._tx(write=True) as conn:
+            sets: list[str] = ["updated_at = ?"]
+            params: list[object] = [now]
+            if status is not None:
+                sets.append("status = ?")
+                params.append(status)
+            if last_state is not None:
+                sets.append("last_state = ?")
+                params.append(last_state)
+            if last_lcm_state is not None:
+                sets.append("last_lcm_state = ?")
+                params.append(last_lcm_state)
+            if error is not None:
+                sets.append("error = ?")
+                params.append(redact_secrets(error))
+            if result_json is not None:
+                sets.append("result_json = ?")
+                params.append(result_json)
+            if completed_at is not None:
+                sets.append("completed_at = ?")
+                params.append(completed_at)
+            params.append(op_id)
+            cursor = conn.execute(
+                f"UPDATE ops SET {', '.join(sets)} "
+                "WHERE op_id = ? AND status IN ('pending', 'running')",
+                tuple(params),
+            )
+            transitioned = cursor.rowcount > 0
+            row = conn.execute("SELECT * FROM ops WHERE op_id = ?", (op_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Operation '{op_id}' was not found.")
+            return self._row_to_op(row), transitioned
 
     def create_snapshot(
         self,
@@ -824,8 +880,8 @@ class McpStateStore:
                     redact_secrets(context) if context else None,
                     redact_secrets(profile) if profile else None,
                     tool,
-                    resource,
-                    action,
+                    redact_secrets(resource) if resource else None,
+                    redact_secrets(action) if action else None,
                     status,
                     redact_secrets(summary),
                 ),

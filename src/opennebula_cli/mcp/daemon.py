@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import json
 import logging
 import os
 import secrets
 import socket
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,11 +23,10 @@ import mcp.types as types
 import uvicorn
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.applications import Starlette
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from opennebula_cli.mcp.bootstrap import daemon_lock
 from opennebula_cli.mcp.config import (
@@ -35,7 +35,7 @@ from opennebula_cli.mcp.config import (
     atomic_write_private_json,
     can_use_uds,
 )
-from opennebula_cli.mcp.store import McpStateStore
+from opennebula_cli.mcp.store import McpStateStore, redact_secrets
 from opennebula_cli.mcp.tools import RESOURCE_SPECS, TOOL_SPECS, ClientFactory, McpToolExecutor
 from opennebula_cli.sdk.exceptions import OpenNebulaError
 from opennebula_cli.versioning import app_version, git_hash
@@ -51,6 +51,7 @@ class BoundSocket:
     transport: str
     uds_path: str | None
     url: str | None
+    uds_inode: int | None = None
 
 
 def _parse_http_bind(http_bind: str) -> tuple[str, int]:
@@ -99,40 +100,90 @@ def bind_daemon_socket(config: McpConfig, *, http_bind: str | None = None) -> Bo
         return _bind_tcp("127.0.0.1", 0)
 
     sock_path = config.socket_path
+    sock: socket.socket | None = None
+    bound_file = False
     try:
         sock_path.unlink(missing_ok=True)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.bind(str(sock_path))
+        bound_file = True
         os.chmod(sock_path, 0o600)
+        uds_inode = sock_path.stat().st_ino
         sock.listen(128)
         return BoundSocket(
             sock=sock,
             transport="uds",
             uds_path=str(sock_path),
             url=None,
+            uds_inode=uds_inode,
         )
     except OSError as exc:
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.close()
+        if bound_file:
+            with contextlib.suppress(OSError):
+                sock_path.unlink(missing_ok=True)
         if config.transport == "uds":
             raise RuntimeError(f"Failed to bind UDS socket {sock_path}: {exc}") from exc
         logger.warning("UDS bind failed (%s); falling back to 127.0.0.1:0 TCP.", exc)
         return _bind_tcp("127.0.0.1", 0)
 
 
-class _BearerAuthMiddleware(BaseHTTPMiddleware):
-    """Require constant-time `Authorization: Bearer <token>` on every HTTP route."""
+class _BearerAuthMiddleware:
+    """Require constant-time `Authorization: Bearer <token>` on every HTTP/WebSocket route."""
 
-    def __init__(self, app: Any, *, token: str) -> None:
-        super().__init__(app)
+    def __init__(self, app: ASGIApp, *, token: str) -> None:
+        self.app = app
         self._token = token
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        auth_header = request.headers.get("authorization", "")
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        scope_type = scope.get("type")
+        if scope_type not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+
+        auth_header = ""
+        for key, value in scope.get("headers", ()):
+            if key.lower() == b"authorization":
+                auth_header = value.decode("latin-1")
+                break
         scheme, _, presented = auth_header.partition(" ")
-        if scheme.lower() != "bearer" or not presented:
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
-        if not hmac.compare_digest(presented.strip(), self._token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return await call_next(request)
+        authorized = (
+            scheme.lower() == "bearer"
+            and bool(presented)
+            and hmac.compare_digest(presented.strip(), self._token)
+        )
+        if not authorized:
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            resp = JSONResponse({"error": "unauthorized"}, status_code=401)
+            await resp(scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
+
+
+class _SecretRedactingFilter(logging.Filter):
+    """Scrub credentials from log messages written to `daemon.log`."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            redacted = redact_secrets(rendered)
+            if redacted != rendered:
+                record.msg = redacted
+                record.args = ()
+            if record.exc_info and record.exc_info[1] is not None:
+                exc_val = record.exc_info[1]
+                exc_str = str(exc_val)
+                if redact_secrets(exc_str) != exc_str:
+                    record.exc_info = None
+                    record.exc_text = None
+        except Exception:
+            pass
+        return True
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -175,10 +226,25 @@ class DaemonState:
         self.started_at = time.time()
         self.last_activity_mono = time.monotonic()
         self._clients: dict[str, int | None] = {}
+        self._in_flight_rpcs = 0
         self.should_exit_callback: Any = None
 
     def touch(self) -> None:
         self.last_activity_mono = time.monotonic()
+
+    @property
+    def in_flight_rpcs(self) -> int:
+        return self._in_flight_rpcs
+
+    @contextlib.contextmanager
+    def track_rpc(self) -> Iterator[None]:
+        self._in_flight_rpcs += 1
+        self.touch()
+        try:
+            yield
+        finally:
+            self._in_flight_rpcs = max(0, self._in_flight_rpcs - 1)
+            self.touch()
 
     def connect_client(self, client_id: str, pid: int | None) -> int:
         self._clients[client_id] = pid
@@ -236,7 +302,9 @@ class DaemonState:
         }
 
 
-def _build_mcp_lowlevel_server(executor: McpToolExecutor) -> lowlevel.Server[Any]:
+def _build_mcp_lowlevel_server(state: DaemonState) -> lowlevel.Server[Any]:
+    executor = state.executor
+
     async def on_list_tools(
         _ctx: Any, _params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
@@ -261,9 +329,10 @@ def _build_mcp_lowlevel_server(executor: McpToolExecutor) -> lowlevel.Server[Any
     ) -> types.CallToolResult:
         arguments = dict(params.arguments or {})
         try:
-            result = await anyio.to_thread.run_sync(
-                lambda: executor.call_tool(params.name, arguments, session=SessionSelector())
-            )
+            with state.track_rpc():
+                result = await anyio.to_thread.run_sync(
+                    lambda: executor.call_tool(params.name, arguments, session=SessionSelector())
+                )
             return types.CallToolResult(
                 content=[
                     types.TextContent(
@@ -310,9 +379,10 @@ def _build_mcp_lowlevel_server(executor: McpToolExecutor) -> lowlevel.Server[Any
         _ctx: Any, params: types.ReadResourceRequestParams
     ) -> types.ReadResourceResult:
         uri = str(params.uri)
-        payload = await anyio.to_thread.run_sync(
-            lambda: executor.read_resource(uri, session=SessionSelector())
-        )
+        with state.track_rpc():
+            payload = await anyio.to_thread.run_sync(
+                lambda: executor.read_resource(uri, session=SessionSelector())
+            )
         return types.ReadResourceResult(
             contents=[
                 types.TextResourceContents(
@@ -346,7 +416,7 @@ def create_daemon_app(
 
     session_manager: StreamableHTTPSessionManager | None = None
     if enable_streamable_http:
-        mcp_server = _build_mcp_lowlevel_server(state.executor)
+        mcp_server = _build_mcp_lowlevel_server(state)
         session_manager = StreamableHTTPSessionManager(app=mcp_server, stateless=True)
 
     async def health(_request: Request) -> JSONResponse:
@@ -391,17 +461,17 @@ def create_daemon_app(
             if kind == "tool":
                 name = str(body.get("name", "")).strip()
                 arguments = body.get("arguments") or {}
-                result = await anyio.to_thread.run_sync(
-                    lambda: state.executor.call_tool(name, arguments, session=session)
-                )
-                state.touch()
+                with state.track_rpc():
+                    result = await anyio.to_thread.run_sync(
+                        lambda: state.executor.call_tool(name, arguments, session=session)
+                    )
                 return JSONResponse({"result": result})
             if kind == "resource":
                 uri = str(body.get("uri", "")).strip()
-                result = await anyio.to_thread.run_sync(
-                    lambda: state.executor.read_resource(uri, session=session)
-                )
-                state.touch()
+                with state.track_rpc():
+                    result = await anyio.to_thread.run_sync(
+                        lambda: state.executor.read_resource(uri, session=session)
+                    )
                 return JSONResponse({"result": result})
             return JSONResponse({"error": f"unknown rpc kind {kind!r}"}, status_code=400)
         except OpenNebulaError as exc:
@@ -464,10 +534,17 @@ def create_daemon_app(
             clients = state.connected_count()
             active_ops = state.executor.store.active_op_count()
             active_leases = state.executor.store.active_lease_count()
-            if clients == 0 and active_ops == 0 and active_leases == 0:
+            if (
+                clients == 0
+                and state.in_flight_rpcs == 0
+                and active_ops == 0
+                and active_leases == 0
+            ):
                 now_mono = time.monotonic()
                 if idle_since is None:
                     idle_since = max(state.last_activity_mono, now_mono - check_interval)
+                else:
+                    idle_since = max(idle_since, state.last_activity_mono)
                 if now_mono - idle_since >= state.config.idle_timeout:
                     logger.info(
                         "Idle timeout %.2fs reached with 0 clients/ops/leases; exiting.",
@@ -513,23 +590,47 @@ def create_daemon_app(
     return app
 
 
-def _cleanup_daemon_files(config: McpConfig, bound: BoundSocket) -> None:
-    if bound.transport == "uds" and bound.uds_path:
-        try:
-            Path(bound.uds_path).unlink(missing_ok=True)
-        except OSError:
-            pass
+def _read_metadata_pid(metadata_path: Path) -> int | None:
     try:
-        if config.metadata_path.exists():
-            import json as _json
+        if not metadata_path.exists():
+            return None
+        existing = json.loads(metadata_path.read_text(encoding="utf-8"))
+        return int(existing.get("pid", -1))
+    except (OSError, ValueError, TypeError):
+        return None
 
-            existing = _json.loads(config.metadata_path.read_text(encoding="utf-8"))
-            if int(existing.get("pid", -1)) == os.getpid():
+
+def _cleanup_daemon_files(config: McpConfig, bound: BoundSocket) -> None:
+    def _do_cleanup() -> None:
+        meta_pid = _read_metadata_pid(config.metadata_path)
+        if bound.transport == "uds" and bound.uds_path and meta_pid in (None, os.getpid()):
+            sock_path = Path(bound.uds_path)
+            try:
+                if bound.uds_inode is None or sock_path.stat().st_ino == bound.uds_inode:
+                    sock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if meta_pid == os.getpid():
+            with contextlib.suppress(OSError):
                 config.metadata_path.unlink(missing_ok=True)
-    except OSError:
-        pass
-    except ValueError:
-        pass
+
+    # Use non-blocking flock so daemon exit never deadlocks when ensure_daemon/stop_daemon
+    # already holds daemon_lock while waiting for this PID to terminate.
+    try:
+        import fcntl
+
+        with open(config.lock_path, "a+", encoding="utf-8") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                _do_cleanup()
+                return
+            try:
+                _do_cleanup()
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except (ImportError, OSError):
+        _do_cleanup()
 
 
 def serve_daemon(
@@ -542,6 +643,10 @@ def serve_daemon(
     git_hash_override: str | None = None,
 ) -> int:
     """Bind socket, publish 0600 `daemon.json`, and run the shared MCP daemon."""
+
+    mcp_logger = logging.getLogger("opennebula_cli.mcp")
+    if not any(isinstance(flt, _SecretRedactingFilter) for flt in mcp_logger.filters):
+        mcp_logger.addFilter(_SecretRedactingFilter())
 
     config.ensure_dirs()
     store = McpStateStore(config.db_path, backups_dir=config.backups_dir)
@@ -586,6 +691,3 @@ def serve_daemon(
             bound.sock.close()
         _cleanup_daemon_files(config, bound)
     return 0
-
-
-import json  # noqa: E402

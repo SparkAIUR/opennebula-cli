@@ -14,7 +14,8 @@ import pytest
 
 from opennebula_cli.auth.models import ResolvedAuth
 from opennebula_cli.config.models import ConnectionSettings, ResolvedConfig
-from opennebula_cli.mcp.config import SessionSelector
+from opennebula_cli.mcp.catalog_bridge import get_catalog_entry
+from opennebula_cli.mcp.config import McpConfig, SessionSelector
 from opennebula_cli.mcp.orca_notify import NotifyTarget, OrcaNotifier, resolve_orca_cli
 from opennebula_cli.mcp.store import LeaseConflictError, McpStateStore, canonical_hash
 from opennebula_cli.mcp.tools import McpToolExecutor
@@ -547,3 +548,169 @@ def test_missing_mcp_extra_exits_with_code_2(
     assert "uv tool install 'opennebula-cli[mcp]'" in err
     assert os.getpid() > 0
     assert NotifyTarget.from_input("coord") is not None
+
+
+def test_cache_ttl_zero_and_catalog_read_only_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENNEBULA_MCP_CACHE_TTL", "0")
+    cfg = McpConfig.from_env()
+    assert cfg.cache_ttl == 0.0
+
+    assert get_catalog_entry("user", "quota") is not None
+    assert get_catalog_entry("user", "quota")["read_only"] is False  # type: ignore[index]
+    assert get_catalog_entry("group", "quota")["read_only"] is False  # type: ignore[index]
+    assert get_catalog_entry("user", "defaultquota")["read_only"] is False  # type: ignore[index]
+    assert get_catalog_entry("db", "fsck")["read_only"] is False  # type: ignore[index]
+    assert get_catalog_entry("image", "orphans")["read_only"] is True  # type: ignore[index]
+
+
+def test_resource_list_and_show_on_run_official_family(tmp_path: Path) -> None:
+    ex, transport = _make_executor(tmp_path)
+    original_call = transport.call
+
+    def custom_call(method: str, *args: object) -> object:
+        if method == "one.vdcpool.info":
+            transport.calls.append((method, args))
+            return {"VDC": [{"ID": 0, "NAME": "default"}]}
+        if method == "one.vdc.info":
+            transport.calls.append((method, args))
+            return {"ID": int(args[0]), "NAME": "default"}  # type: ignore[arg-type]
+        return original_call(method, *args)
+
+    transport.call = custom_call  # type: ignore[method-assign]
+    listed = ex.call_tool("resource_list", {"family": "vdc"})
+    assert listed["count"] == 1
+    shown = ex.call_tool("resource_show", {"family": "vdc", "resource_id": 0})
+    assert shown["resource_id"] == 0
+
+
+def test_vm_lifecycle_batch_partial_error_and_lease_cleanup(tmp_path: Path) -> None:
+    ex, transport = _make_executor(tmp_path)
+    ex.call_tool(
+        "lease_acquire",
+        {"resource_key": "vm:575", "owner": "other-agent", "reason": "busy"},
+    )
+    res = ex.call_tool(
+        "vm_lifecycle",
+        {"vm_ids": [574, 575, 574], "action": "poweroff"},
+        session=SessionSelector(session_id="batch-runner"),
+    )
+    assert res["action"] == "poweroff"
+    assert res["count"] == 2
+    assert res["succeeded"] == 1
+    assert res["failed"] == 1
+    assert len(res["errors"]) == 1
+    assert res["errors"][0]["vm_id"] == 575
+    assert any(c[0] == "one.vm.action" and c[1] == ("poweroff", 574) for c in transport.calls)
+    # Only the external lease on vm:575 remains active
+    assert ex.store.active_lease_count() == 1
+
+
+def test_updateconf_ro_policy_no_snapshot_and_lease_before_show(tmp_path: Path) -> None:
+    ex, transport = _make_executor(tmp_path)
+    ro = SessionSelector(context="ro", session_id="ro-1")
+    with pytest.raises(PolicyError):
+        ex.call_tool(
+            "vm_updateconf",
+            {"vm_id": 574, "set": {"FEATURES.GUEST_AGENT": "yes"}},
+            session=ro,
+        )
+    assert ex.store.list_snapshots() == []
+
+    # Verify lease is acquired BEFORE reading current state on live updateconf
+    observed_leases_during_show: list[int] = []
+    original_call = transport.call
+
+    def inspecting_call(method: str, *args: object) -> object:
+        if method == "one.vm.info":
+            observed_leases_during_show.append(ex.store.active_lease_count())
+        return original_call(method, *args)
+
+    transport.call = inspecting_call  # type: ignore[method-assign]
+    ex.call_tool("vm_updateconf", {"vm_id": 574, "set": {"FEATURES.GUEST_AGENT": "yes"}})
+    assert observed_leases_during_show == [1]
+    assert ex.store.active_lease_count() == 0
+
+
+def test_vm_migrate_rejects_host_with_none_state_id(tmp_path: Path) -> None:
+    ex, transport = _make_executor(tmp_path)
+    transport.hosts.append(
+        {
+            "ID": 10,
+            "NAME": "hv-unknown-state",
+            "CLUSTER_ID": 0,
+            "CLUSTER": "default",
+            "STATE": "",
+            "HOST_SHARE": {
+                "MAX_CPU": 6400,
+                "CPU_USAGE": 0,
+                "MAX_MEM": 67108864,
+                "MEM_USAGE": 0,
+                "RUNNING_VMS": 0,
+            },
+        }
+    )
+    with pytest.raises(ApiError, match="not MONITORED"):
+        ex.call_tool("vm_migrate", {"vm_id": 574, "host_id": 10, "check_capacity": True})
+
+
+def test_async_op_failure_and_timeout_release_leases_and_notify_once(tmp_path: Path) -> None:
+    recorded_cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str]) -> tuple[int, str]:
+        recorded_cmds.append(list(cmd))
+        return 0, '{"ok": true}'
+
+    notifier = OrcaNotifier(runner=fake_runner, temp_dir=tmp_path)
+    ex, transport = _make_executor(tmp_path, notifier=notifier)
+    original_call = transport.call
+
+    def noop_action(method: str, *args: object) -> object:
+        if method == "one.vm.action":
+            transport.calls.append((method, args))
+            return int(args[1])  # type: ignore[arg-type]
+        return original_call(method, *args)
+
+    transport.call = noop_action  # type: ignore[method-assign]
+
+    # 1. Failure transitions op -> failed, releases lease, notifies once
+    started_fail = ex.call_tool(
+        "vm_lifecycle",
+        {
+            "vm_ids": 574,
+            "action": "poweroff",
+            "async_op": True,
+            "notify": {"to": "coordinator"},
+        },
+    )
+    op_fail_id = started_fail["results"][0]["op_id"]
+    transport.vm_state = 7  # FAILED
+    transport.vm_lcm_state = 0
+    assert ex.poll_active_ops() == 1
+    assert ex.poll_active_ops() == 0
+    assert ex.store.get_op(op_fail_id).status == "failed"  # type: ignore[union-attr]
+    assert ex.store.active_lease_count() == 0
+    assert len(recorded_cmds) == 1
+
+    # 2. Timeout transitions op -> timed_out, releases lease, notifies once
+    transport.vm_state = 3
+    transport.vm_lcm_state = 16
+    started_to = ex.call_tool(
+        "vm_lifecycle",
+        {
+            "vm_ids": 574,
+            "action": "poweroff",
+            "async_op": True,
+            "timeout": 0.01,
+            "notify": {"to": "coordinator"},
+        },
+    )
+    op_to_id = started_to["results"][0]["op_id"]
+    import time
+
+    time.sleep(0.02)
+    assert ex.poll_active_ops() == 1
+    assert ex.store.get_op(op_to_id).status == "timed_out"  # type: ignore[union-attr]
+    assert ex.store.active_lease_count() == 0
+    assert len(recorded_cmds) == 2

@@ -31,7 +31,8 @@ def daemon_lock(lock_path: Path) -> Iterator[None]:
     """Acquire an exclusive file lock (`fcntl.flock` on POSIX) around daemon startup."""
 
     ensure_private_dir(lock_path.parent)
-    with open(lock_path, "a+", encoding="utf-8") as handle:
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a+", encoding="utf-8") as handle:
         try:
             os.chmod(lock_path, 0o600)
         except OSError:
@@ -51,6 +52,17 @@ def daemon_lock(lock_path: Path) -> Iterator[None]:
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    waitpid = getattr(os, "waitpid", None)
+    wnohang = getattr(os, "WNOHANG", 0)
+    if waitpid is not None:
+        try:
+            waited_pid, _ = waitpid(pid, wnohang)
+            if waited_pid == pid:
+                return False
+        except ChildProcessError:
+            pass
+        except OSError:
+            pass
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -116,7 +128,8 @@ def _spawn_daemon_process(config: McpConfig) -> subprocess.Popen[bytes]:
         "--cache-ttl",
         str(config.cache_ttl),
     ]
-    with open(config.log_path, "ab") as log_file:
+    log_fd = os.open(config.log_path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+    with os.fdopen(log_fd, "ab") as log_file:
         try:
             os.chmod(config.log_path, 0o600)
         except OSError:
@@ -173,6 +186,11 @@ def ensure_daemon(
                         raise DaemonBusyError(str(exc)) from exc
                     raise
             _wait_pid_exit(meta.pid, timeout=5.0)
+            if _pid_alive(meta.pid):
+                raise TimeoutError(
+                    f"Timed out waiting for previous opennebula-mcp daemon "
+                    f"(pid={meta.pid}) to exit."
+                )
 
         _cleanup_stale_files(config)
         proc = _spawn_daemon_process(config)
@@ -195,6 +213,10 @@ def ensure_daemon(
                     last_err = str(exc)
             time.sleep(0.05)
 
+        try:
+            proc.terminate()
+        except OSError:
+            pass
         raise TimeoutError(
             f"Timed out waiting for opennebula-mcp daemon readiness ({last_err or 'no health'})."
         )
@@ -228,21 +250,22 @@ def stop_daemon(
 ) -> dict[str, Any]:
     """Stop the running daemon cleanly (or return not-running)."""
 
-    meta, health = _probe_existing(config)
-    if meta is None or health is None:
-        _cleanup_stale_files(config)
-        return {"stopped": False, "reason": "not_running"}
+    with daemon_lock(config.lock_path):
+        meta, health = _probe_existing(config)
+        if meta is None or health is None:
+            _cleanup_stale_files(config)
+            return {"stopped": False, "reason": "not_running"}
 
-    with DaemonRpcClient(meta, timeout=3.0) as client:
-        try:
-            client.shutdown(force=force)
-        except DaemonRpcError as exc:
-            if exc.status_code == 409:
-                raise DaemonBusyError(str(exc)) from exc
-            raise
-    _wait_pid_exit(meta.pid, timeout=timeout)
-    return {
-        "stopped": not _pid_alive(meta.pid),
-        "pid": meta.pid,
-        "force": force,
-    }
+        with DaemonRpcClient(meta, timeout=3.0) as client:
+            try:
+                client.shutdown(force=force)
+            except DaemonRpcError as exc:
+                if exc.status_code == 409:
+                    raise DaemonBusyError(str(exc)) from exc
+                raise
+        _wait_pid_exit(meta.pid, timeout=timeout)
+        return {
+            "stopped": not _pid_alive(meta.pid),
+            "pid": meta.pid,
+            "force": force,
+        }

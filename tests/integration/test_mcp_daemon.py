@@ -352,3 +352,112 @@ def test_stdio_mcp_client_end_to_end(short_uds_dirs: tuple[Path, Path]) -> None:
         assert SessionSelector().backend == "auto"
     finally:
         stop_daemon(config, force=True)
+
+
+def test_streamable_http_mcp_requires_bearer_auth(short_uds_dirs: tuple[Path, Path]) -> None:
+    state_dir, cache_dir = short_uds_dirs
+    config = McpConfig.from_env(
+        state_dir=state_dir,
+        cache_dir=cache_dir,
+        transport="tcp",
+        idle_timeout=30.0,
+    )
+    thread = threading.Thread(
+        target=serve_daemon,
+        args=(config,),
+        kwargs={"http_bind": "127.0.0.1:0"},
+        daemon=True,
+    )
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not config.metadata_path.exists():
+            time.sleep(0.05)
+        assert config.metadata_path.exists()
+        meta = DaemonMetadata.from_file(config.metadata_path)
+        assert meta.url is not None
+
+        with httpx.Client(base_url=meta.url) as unauth:
+            assert unauth.get("/health").status_code == 401
+            assert (
+                unauth.post(
+                    "/mcp",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+                ).status_code
+                == 401
+            )
+            assert (
+                unauth.post(
+                    "/mcp",
+                    headers={"Authorization": "Bearer invalid-token"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+                ).status_code
+                == 401
+            )
+
+        with DaemonRpcClient(meta) as rpc:
+            assert rpc.health()["transport"] == "tcp"
+            rpc.shutdown(force=True)
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+    finally:
+        if thread.is_alive():
+            stop_daemon(config, force=True)
+
+
+def test_cleanup_daemon_files_respects_newer_pid_and_inode(
+    short_uds_dirs: tuple[Path, Path],
+) -> None:
+    from opennebula_cli.mcp.daemon import BoundSocket, _cleanup_daemon_files
+
+    state_dir, cache_dir = short_uds_dirs
+    config = McpConfig.from_env(state_dir=state_dir, cache_dir=cache_dir)
+    config.ensure_dirs()
+    sock_file = config.socket_path
+    sock_file.write_text("active-sock", encoding="utf-8")
+    config.metadata_path.write_text(json.dumps({"pid": os.getpid() + 10000}), encoding="utf-8")
+
+    dummy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        bound = BoundSocket(
+            sock=dummy_sock,
+            transport="uds",
+            uds_path=str(sock_file),
+            url=None,
+            uds_inode=sock_file.stat().st_ino,
+        )
+        _cleanup_daemon_files(config, bound)
+        assert sock_file.exists()
+        assert config.metadata_path.exists()
+    finally:
+        dummy_sock.close()
+
+
+def test_idle_exit_resets_on_unattached_rpc_activity(
+    short_uds_dirs: tuple[Path, Path],
+) -> None:
+    state_dir, cache_dir = short_uds_dirs
+    config = McpConfig.from_env(
+        state_dir=state_dir,
+        cache_dir=cache_dir,
+        transport="auto",
+        idle_timeout=0.30,
+        poll_interval=0.1,
+    )
+    thread = threading.Thread(target=serve_daemon, args=(config,), daemon=True)
+    thread.start()
+
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and not config.metadata_path.exists():
+        time.sleep(0.05)
+    assert config.metadata_path.exists()
+    meta = DaemonMetadata.from_file(config.metadata_path)
+
+    with DaemonRpcClient(meta) as rpc:
+        for _ in range(4):
+            time.sleep(0.15)
+            assert rpc.list_tools()
+        assert rpc.health()["connected_clients"] == 0
+
+    thread.join(timeout=5.0)
+    assert not thread.is_alive()

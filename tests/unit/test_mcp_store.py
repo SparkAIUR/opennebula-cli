@@ -133,31 +133,63 @@ def test_snapshots_and_audit_redaction(tmp_path: Path) -> None:
 
     secret_text = (
         "Authorization: Bearer super_secret_token_123 "
+        "Authorization: Basic dXNlcjpzZWNyZXQ= "
         "auth=literal:oneadmin:MyPassWord! "
         "https://admin:topsecret@one.example.com/RPC2 "
-        "password=dont_leak_me"
+        "password=dont_leak_me "
+        'password="quoted_pw" '
+        "'token': 'quoted_tok' "
+        '{"api_key": "json_secret_val"}'
     )
     scrubbed = redact_secrets(secret_text)
     assert "super_secret_token_123" not in scrubbed
+    assert "dXNlcjpzZWNyZXQ=" not in scrubbed
     assert "MyPassWord!" not in scrubbed
     assert "topsecret" not in scrubbed
     assert "dont_leak_me" not in scrubbed
+    assert "quoted_pw" not in scrubbed
+    assert "quoted_tok" not in scrubbed
+    assert "json_secret_val" not in scrubbed
 
     store.record_audit(
         session_id="sess-1",
         context="prod",
         profile="default",
         tool="vm_updateconf",
-        resource="vm:574",
-        action="updateconf",
+        resource="vm:574 password=res_secret",
+        action="updateconf token=act_secret",
         status="succeeded",
         summary=secret_text,
     )
     logs = store.list_audit(limit=10)
     assert len(logs) == 1
     assert "super_secret_token_123" not in logs[0]["summary"]
+    assert "dXNlcjpzZWNyZXQ=" not in logs[0]["summary"]
     assert "MyPassWord!" not in logs[0]["summary"]
     assert "topsecret" not in logs[0]["summary"]
     assert "dont_leak_me" not in logs[0]["summary"]
+    assert "quoted_pw" not in logs[0]["summary"]
+    assert "quoted_tok" not in logs[0]["summary"]
+    assert "json_secret_val" not in logs[0]["summary"]
+    assert "res_secret" not in logs[0]["resource"]
+    assert "act_secret" not in logs[0]["action"]
     assert os.path.exists(store.db_path)
+
+    for sibling in (Path(f"{store.db_path}-wal"), Path(f"{store.db_path}-shm")):
+        if sibling.exists():
+            assert stat.S_IMODE(sibling.stat().st_mode) == 0o600
+
+    op = store.create_op(
+        kind="vm_lifecycle",
+        resource_type="vm",
+        resource_id=574,
+        action="poweroff",
+        status="running",
+    )
+    done_op, first = store.transition_op(op.op_id, status="succeeded", completed_at=time.time())
+    assert first is True
+    assert done_op.status == "succeeded"
+    again_op, second = store.transition_op(op.op_id, status="failed", error="late")
+    assert second is False
+    assert again_op.status == "succeeded"
     time.sleep(0.01)

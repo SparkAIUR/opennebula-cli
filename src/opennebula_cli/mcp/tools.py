@@ -26,12 +26,14 @@ from opennebula_cli.mcp.store import (
     McpStateStore,
     OpRecord,
     canonical_hash,
+    redact_secrets,
 )
 from opennebula_cli.renderers.selection import transform_output
 from opennebula_cli.sdk.client import OneClient
-from opennebula_cli.sdk.exceptions import ApiError, OpenNebulaError
+from opennebula_cli.sdk.exceptions import ApiError, OpenNebulaError, PolicyError
 from opennebula_cli.sdk.models.common import normalize_mapping, normalize_value
 from opennebula_cli.sdk.models.vm import Vm
+from opennebula_cli.services.flow_template import OneFlowTemplateService
 from opennebula_cli.services.official import HOST_STATUS, parse_id_list
 from opennebula_cli.services.template_patch import render_one_template
 from opennebula_cli.waiters.vm import (
@@ -704,6 +706,7 @@ class McpToolExecutor:
         self._notifier = notifier or OrcaNotifier()
         self._op_sessions: dict[str, SessionSelector] = {}
         self._op_lock = threading.Lock()
+        self._poll_lock = threading.Lock()
 
     def _resolve_client(
         self, session: SessionSelector | None
@@ -711,6 +714,21 @@ class McpToolExecutor:
         sel = session or SessionSelector()
         client, scope_key = self._client_factory(sel)
         return client, scope_key, sel
+
+    @staticmethod
+    def _require_mutation_allowed(client: OneClient, action: str) -> None:
+        if client.config.mutation_policy == "deny":
+            raise PolicyError(
+                f"Context '{client.config.context_name or '<none>'}' denies "
+                f"mutating operation '{action}'.",
+                context=client.config.context_name,
+            )
+
+    @staticmethod
+    def _service_for_family(client: OneClient, family: str) -> Any:
+        if family == "flow-template":
+            return OneFlowTemplateService(client.config)
+        return getattr(client, family.replace("-", "_"))
 
     def _owner_name(self, session: SessionSelector, explicit_owner: str | None) -> str:
         if explicit_owner and explicit_owner.strip():
@@ -937,7 +955,7 @@ class McpToolExecutor:
         if hit:
             items = cached
         else:
-            service: Any = getattr(client, family.replace("-", "_"))
+            service = self._service_for_family(client, family)
             if family == "vm":
                 raw_items = (
                     service.list_full(
@@ -954,7 +972,7 @@ class McpToolExecutor:
                         state=resolved_state,
                     )
                 )
-            elif family in {"image", "template"}:
+            elif family in {"image", "template", "vnet"}:
                 raw_items = (
                     service.list_full(
                         filter_flag=resolved_filter,
@@ -968,26 +986,16 @@ class McpToolExecutor:
                         end_id=end_id,
                     )
                 )
-            elif family == "vnet":
-                raw_items = (
-                    service.list_full(
-                        filter_flag=resolved_filter,
-                        start_id=start_id,
-                        end_id=end_id,
-                    )
-                    if full
-                    else service.list(
-                        filter_flag=resolved_filter,
-                        start_id=start_id,
-                        end_id=end_id,
-                    )
-                )
-            else:
+            elif hasattr(service, "list"):
                 raw_items = (
                     service.list_full()
                     if full and hasattr(service, "list_full")
                     else service.list()
                 )
+            elif hasattr(service, "run_official"):
+                raw_items = service.run_official("list", [])
+            else:
+                raise ApiError(f"Resource family '{family}' does not support listing.")
             items = normalize_value(raw_items)
             self.cache.set(scope_key, family, cache_key, items)
 
@@ -1013,7 +1021,7 @@ class McpToolExecutor:
         if raw_id is None:
             raise ApiError("resource_id is required.")
         resource_id: int | str
-        if family in {"form", "provider-template"}:
+        if family == "form":
             resource_id = str(raw_id)
         else:
             resource_id = int(raw_id)
@@ -1025,12 +1033,17 @@ class McpToolExecutor:
         if hit:
             item = cached
         else:
-            service: Any = getattr(client, family.replace("-", "_"))
-            raw_item = (
-                service.show_full(resource_id)
-                if full and hasattr(service, "show_full")
-                else service.show(resource_id)
-            )
+            service = self._service_for_family(client, family)
+            if hasattr(service, "show"):
+                raw_item = (
+                    service.show_full(resource_id)
+                    if full and hasattr(service, "show_full")
+                    else service.show(resource_id)
+                )
+            elif hasattr(service, "run_official"):
+                raw_item = service.run_official("show", [str(resource_id)])
+            else:
+                raise ApiError(f"Resource family '{family}' does not support show.")
             item = normalize_value(raw_item)
             self.cache.set(scope_key, family, cache_key, item)
 
@@ -1222,7 +1235,7 @@ class McpToolExecutor:
         return op
 
     def _tool_vm_lifecycle(self, args: dict[str, Any], sel: SessionSelector) -> dict[str, Any]:
-        vm_ids = _parse_vm_ids_arg(args.get("vm_ids"))
+        vm_ids = list(dict.fromkeys(_parse_vm_ids_arg(args.get("vm_ids"))))
         action = str(args.get("action", "")).strip().lower()
         if action not in _VM_LIFECYCLE_ACTIONS:
             raise ApiError(f"Unsupported VM lifecycle action '{action}'.")
@@ -1239,20 +1252,25 @@ class McpToolExecutor:
             raise ApiError("Explicit lease_id can only guard a single vm_id.")
 
         client, _, _ = self._resolve_client(sel)
+        self._require_mutation_allowed(client, f"vm_lifecycle:{action}")
         owner = self._owner_name(sel, str(args.get("owner") or "").strip() or None)
         results: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        is_batch = len(vm_ids) > 1
 
         for vm_id in vm_ids:
             resource_key = f"vm:{vm_id}"
-            lease, auto_acquired = self._acquire_or_validate_lease(
-                resource_key=resource_key,
-                owner=owner,
-                reason=f"vm_lifecycle:{action}",
-                lease_id=lease_id_arg,
-                ttl_seconds=max(timeout + 60.0, 300.0),
-            )
+            lease: LeaseRecord | None = None
+            auto_acquired = False
             transfer_lease = False
             try:
+                lease, auto_acquired = self._acquire_or_validate_lease(
+                    resource_key=resource_key,
+                    owner=owner,
+                    reason=f"vm_lifecycle:{action}",
+                    lease_id=lease_id_arg,
+                    ttl_seconds=max(timeout + 60.0, 300.0),
+                )
                 hard = action.endswith("-hard")
                 base_action = action.removesuffix("-hard")
                 method = getattr(client.vm, base_action)
@@ -1283,6 +1301,7 @@ class McpToolExecutor:
                         {
                             "vm_id": vm_id,
                             "action": action,
+                            "ok": True,
                             "op_id": op.op_id,
                             "status": op.status,
                             "lease_id": lease.lease_id,
@@ -1294,17 +1313,45 @@ class McpToolExecutor:
                         {
                             "vm_id": vm_id,
                             "action": action,
+                            "ok": True,
                             "result": normalize_value(outcome),
                         }
                     )
+            except PolicyError:
+                raise
+            except Exception as exc:
+                if not is_batch:
+                    raise
+                err_detail = (
+                    exc.error_detail()
+                    if isinstance(exc, OpenNebulaError)
+                    else {"type": type(exc).__name__, "message": str(exc)}
+                )
+                err_entry = {
+                    "vm_id": vm_id,
+                    "action": action,
+                    "ok": False,
+                    "error_type": str(err_detail.get("type") or type(exc).__name__),
+                    "error": str(err_detail.get("message") or exc),
+                }
+                results.append(err_entry)
+                errors.append(err_entry)
             finally:
-                if auto_acquired and not transfer_lease:
+                if lease is not None and auto_acquired and not transfer_lease:
                     try:
                         self.store.release_lease(lease.lease_id)
                     except Exception:
                         pass
 
-        return {"action": action, "count": len(results), "results": results}
+        succeeded = sum(1 for item in results if item.get("ok"))
+        return {
+            "action": action,
+            "count": len(results),
+            "succeeded": succeeded,
+            "failed": len(errors),
+            "errors": errors,
+            "results": results,
+        }
 
     def _tool_vm_migrate(self, args: dict[str, Any], sel: SessionSelector) -> dict[str, Any]:
         vm_id = int(args["vm_id"])
@@ -1326,6 +1373,7 @@ class McpToolExecutor:
         lease_id_arg = str(args["lease_id"]).strip() if args.get("lease_id") else None
 
         client, _, _ = self._resolve_client(sel)
+        self._require_mutation_allowed(client, f"vm_migrate:{mode}")
         owner = self._owner_name(sel, str(args.get("owner") or "").strip() or None)
 
         # Fail fast if target host is leased by another owner.
@@ -1355,7 +1403,10 @@ class McpToolExecutor:
             vm = client.vm.show(vm_id)
             if check_capacity:
                 host = client.host.show(host_id)
-                if host.state_id not in (None, 2) and str(host.state).upper() != "MONITORED":
+                is_monitored = host.state_id == 2 or (
+                    host.state_id is None and str(host.state).upper() == "MONITORED"
+                )
+                if not is_monitored:
                     raise ApiError(
                         f"Target host {host_id} ({host.name}) is in state "
                         f"{host.state}, not MONITORED."
@@ -1464,6 +1515,7 @@ class McpToolExecutor:
         lease_id_arg = str(args["lease_id"]).strip() if args.get("lease_id") else None
 
         client, _, _ = self._resolve_client(sel)
+        self._require_mutation_allowed(client, "vm_resize")
         owner = self._owner_name(sel, str(args.get("owner") or "").strip() or None)
         lease, auto_acquired = self._acquire_or_validate_lease(
             resource_key=f"vm:{vm_id}",
@@ -1527,15 +1579,6 @@ class McpToolExecutor:
         lease_id_arg = str(args["lease_id"]).strip() if args.get("lease_id") else None
 
         client, _, _ = self._resolve_client(sel)
-        full_vm = normalize_mapping(client.vm.show_full(vm_id))
-        current_template = full_vm.get("TEMPLATE", {})
-        current_hash = canonical_hash(current_template)
-        if expected_hash is not None and expected_hash != current_hash:
-            raise ApiError(
-                f"Optimistic concurrency mismatch for vm {vm_id}: "
-                f"expected_hash={expected_hash}, current_hash={current_hash}."
-            )
-
         kwargs: dict[str, Any] = {
             "template_body": patch_text,
             "set_values": set_values,
@@ -1546,12 +1589,21 @@ class McpToolExecutor:
             "dry_run": dry_run,
         }
         if dry_run:
+            full_vm = normalize_mapping(client.vm.show_full(vm_id))
+            current_template = full_vm.get("TEMPLATE", {})
+            current_hash = canonical_hash(current_template)
+            if expected_hash is not None and expected_hash != current_hash:
+                raise ApiError(
+                    f"Optimistic concurrency mismatch for vm {vm_id}: "
+                    f"expected_hash={expected_hash}, current_hash={current_hash}."
+                )
             preview = client.vm.updateconf(vm_id, **kwargs)
             return {
                 "current_hash": current_hash,
                 "preview": normalize_value(preview),
             }
 
+        self._require_mutation_allowed(client, "vm_updateconf")
         owner = self._owner_name(sel, str(args.get("owner") or "").strip() or None)
         lease, auto_acquired = self._acquire_or_validate_lease(
             resource_key=f"vm:{vm_id}",
@@ -1560,6 +1612,14 @@ class McpToolExecutor:
             lease_id=lease_id_arg,
         )
         try:
+            full_vm = normalize_mapping(client.vm.show_full(vm_id))
+            current_template = full_vm.get("TEMPLATE", {})
+            current_hash = canonical_hash(current_template)
+            if expected_hash is not None and expected_hash != current_hash:
+                raise ApiError(
+                    f"Optimistic concurrency mismatch for vm {vm_id}: "
+                    f"expected_hash={expected_hash}, current_hash={current_hash}."
+                )
             snap = self.store.create_snapshot(
                 resource_type="vm",
                 resource_id=vm_id,
@@ -1593,15 +1653,6 @@ class McpToolExecutor:
         lease_id_arg = str(args["lease_id"]).strip() if args.get("lease_id") else None
 
         client, _, _ = self._resolve_client(sel)
-        full_tmpl = normalize_mapping(client.template.show_full(template_id))
-        current_template = full_tmpl.get("TEMPLATE", {})
-        current_hash = canonical_hash(current_template)
-        if expected_hash is not None and expected_hash != current_hash:
-            raise ApiError(
-                f"Optimistic concurrency mismatch for template {template_id}: "
-                f"expected_hash={expected_hash}, current_hash={current_hash}."
-            )
-
         kwargs: dict[str, Any] = {
             "template_body": patch_text,
             "set_values": set_values,
@@ -1612,12 +1663,21 @@ class McpToolExecutor:
             "dry_run": dry_run,
         }
         if dry_run:
+            full_tmpl = normalize_mapping(client.template.show_full(template_id))
+            current_template = full_tmpl.get("TEMPLATE", {})
+            current_hash = canonical_hash(current_template)
+            if expected_hash is not None and expected_hash != current_hash:
+                raise ApiError(
+                    f"Optimistic concurrency mismatch for template {template_id}: "
+                    f"expected_hash={expected_hash}, current_hash={current_hash}."
+                )
             preview = client.template.update(template_id, **kwargs)
             return {
                 "current_hash": current_hash,
                 "preview": normalize_value(preview),
             }
 
+        self._require_mutation_allowed(client, "template_update")
         owner = self._owner_name(sel, str(args.get("owner") or "").strip() or None)
         lease, auto_acquired = self._acquire_or_validate_lease(
             resource_key=f"template:{template_id}",
@@ -1626,6 +1686,14 @@ class McpToolExecutor:
             lease_id=lease_id_arg,
         )
         try:
+            full_tmpl = normalize_mapping(client.template.show_full(template_id))
+            current_template = full_tmpl.get("TEMPLATE", {})
+            current_hash = canonical_hash(current_template)
+            if expected_hash is not None and expected_hash != current_hash:
+                raise ApiError(
+                    f"Optimistic concurrency mismatch for template {template_id}: "
+                    f"expected_hash={expected_hash}, current_hash={current_hash}."
+                )
             snap = self.store.create_snapshot(
                 resource_type="template",
                 resource_id=template_id,
@@ -1656,6 +1724,7 @@ class McpToolExecutor:
         lease_id_arg = str(args["lease_id"]).strip() if args.get("lease_id") else None
 
         client, _, _ = self._resolve_client(sel)
+        self._require_mutation_allowed(client, f"host_maintenance:{action}")
         owner = self._owner_name(sel, str(args.get("owner") or "").strip() or None)
         lease, auto_acquired = self._acquire_or_validate_lease(
             resource_key=f"host:{host_id}",
@@ -1751,6 +1820,8 @@ class McpToolExecutor:
         if dry_run or bool(entry["read_only"]):
             return run_catalog_command(client, family, verb, cmd_args, dry_run=dry_run)
 
+        self._require_mutation_allowed(client, f"catalog_run:{family}.{verb}")
+
         target_ids = extract_target_ids(family, verb, cmd_args)
         if lease_id_arg and len(target_ids) > 1:
             raise ApiError("Explicit lease_id can only guard a single target resource ID.")
@@ -1790,85 +1861,90 @@ class McpToolExecutor:
     def poll_active_ops(self) -> int:
         """Poll all active async operations once; return number of ops transitioned."""
 
-        active = self.store.list_active_ops()
-        if not active:
-            return 0
-        transitioned = 0
-        now = time.time()
-        for op in active:
-            with self._op_lock:
-                sel = self._op_sessions.get(op.op_id)
-            if sel is None and op.session_json:
+        with self._poll_lock:
+            active = self.store.list_active_ops()
+            if not active:
+                return 0
+            transitioned = 0
+            now = time.time()
+            for op in active:
+                with self._op_lock:
+                    sel = self._op_sessions.get(op.op_id)
+                if sel is None and op.session_json:
+                    try:
+                        sel = SessionSelector.model_validate(json.loads(op.session_json))
+                    except Exception:
+                        sel = SessionSelector()
+                sel = sel or SessionSelector()
+
+                if now - op.created_at > op.timeout_seconds:
+                    updated, did_transition = self.store.transition_op(
+                        op.op_id,
+                        status="timed_out",
+                        error=(
+                            f"Timed out waiting for {op.resource_type} "
+                            f"{op.resource_id} ({op.action}); "
+                            f"last state was {op.last_state or '-'}/{op.last_lcm_state or '-'}."
+                        ),
+                        completed_at=now,
+                    )
+                    if did_transition:
+                        self._finalize_op(updated)
+                        transitioned += 1
+                    continue
+
                 try:
-                    sel = SessionSelector.model_validate(json.loads(op.session_json))
-                except Exception:
-                    sel = SessionSelector()
-            sel = sel or SessionSelector()
+                    client, _, _ = self._resolve_client(sel)
+                    vm = client.vm.show(op.resource_id)
+                except OpenNebulaError as exc:
+                    self.store.transition_op(op.op_id, error=str(exc))
+                    continue
+                except Exception as exc:
+                    self.store.transition_op(op.op_id, error=str(exc))
+                    continue
 
-            if now - op.created_at > op.timeout_seconds:
-                updated = self.store.update_op(
-                    op.op_id,
-                    status="timed_out",
-                    error=(
-                        f"Timed out waiting for {op.resource_type} {op.resource_id} ({op.action}); "
-                        f"last state was {op.last_state or '-'}/{op.last_lcm_state or '-'}."
-                    ),
-                    completed_at=now,
-                )
-                self._finalize_op(updated)
-                transitioned += 1
-                continue
+                failure = _op_failure_reason(op, vm)
+                if failure is not None:
+                    updated, did_transition = self.store.transition_op(
+                        op.op_id,
+                        status="failed",
+                        last_state=vm.state,
+                        last_lcm_state=vm.lcm_state,
+                        error=failure,
+                        completed_at=now,
+                    )
+                    if did_transition:
+                        self._finalize_op(updated)
+                        transitioned += 1
+                    continue
 
-            try:
-                client, _, _ = self._resolve_client(sel)
-                vm = client.vm.show(op.resource_id)
-            except OpenNebulaError as exc:
-                self.store.update_op(op.op_id, error=str(exc))
-                continue
-            except Exception as exc:
-                self.store.update_op(op.op_id, error=str(exc))
-                continue
-
-            failure = _op_failure_reason(op, vm)
-            if failure is not None:
-                updated = self.store.update_op(
-                    op.op_id,
-                    status="failed",
-                    last_state=vm.state,
-                    last_lcm_state=vm.lcm_state,
-                    error=failure,
-                    completed_at=now,
-                )
-                self._finalize_op(updated)
-                transitioned += 1
-                continue
-
-            predicate = _op_predicate(op)
-            if predicate(vm):
-                result_payload = {
-                    "vm_id": vm.id,
-                    "state": vm.state,
-                    "lcm_state": vm.lcm_state,
-                    "host": vm.host,
-                    "host_id": vm.host_id,
-                }
-                updated = self.store.update_op(
-                    op.op_id,
-                    status="succeeded",
-                    last_state=vm.state,
-                    last_lcm_state=vm.lcm_state,
-                    result_json=json.dumps(result_payload),
-                    completed_at=now,
-                )
-                self._finalize_op(updated)
-                transitioned += 1
-            else:
-                self.store.update_op(
-                    op.op_id,
-                    last_state=vm.state,
-                    last_lcm_state=vm.lcm_state,
-                )
-        return transitioned
+                predicate = _op_predicate(op)
+                if predicate(vm):
+                    result_payload = {
+                        "vm_id": vm.id,
+                        "state": vm.state,
+                        "lcm_state": vm.lcm_state,
+                        "host": vm.host,
+                        "host_id": vm.host_id,
+                    }
+                    updated, did_transition = self.store.transition_op(
+                        op.op_id,
+                        status="succeeded",
+                        last_state=vm.state,
+                        last_lcm_state=vm.lcm_state,
+                        result_json=json.dumps(result_payload),
+                        completed_at=now,
+                    )
+                    if did_transition:
+                        self._finalize_op(updated)
+                        transitioned += 1
+                else:
+                    self.store.transition_op(
+                        op.op_id,
+                        last_state=vm.state,
+                        last_lcm_state=vm.lcm_state,
+                    )
+            return transitioned
 
     def _finalize_op(self, op: OpRecord) -> None:
         self.cache.invalidate(family=op.resource_type, resource_id=op.resource_id)
@@ -1893,7 +1969,7 @@ class McpToolExecutor:
                     f"State: {op.last_state or '-'}/{op.last_lcm_state or '-'}\n"
                 )
                 if op.error:
-                    body += f"Error: {op.error}\n"
+                    body += f"Error: {redact_secrets(op.error)}\n"
                 self._notifier.notify(
                     target,
                     op_id=op.op_id,

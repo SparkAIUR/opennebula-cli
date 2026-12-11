@@ -15,8 +15,9 @@ from opennebula_cli.cli.resources.official import (
 from opennebula_cli.registry.catalog import load_catalogs, load_version_profile
 from opennebula_cli.registry.schema import FamilyCatalog, VersionProfileCatalog
 from opennebula_cli.sdk.client import OneClient
-from opennebula_cli.sdk.exceptions import ApiError
+from opennebula_cli.sdk.exceptions import ApiError, PolicyError
 from opennebula_cli.sdk.models.common import normalize_value
+from opennebula_cli.services.flow_template import OneFlowTemplateService
 from opennebula_cli.services.official import (
     parse_id_list,
     parse_official_args,
@@ -44,8 +45,6 @@ _READ_ONLY_VERBS = frozenset(
         "orphans",
         "snapshot-list",
         "disk-snapshot-list",
-        "quota",
-        "defaultquota",
         "service",
         "vm-show",
         "vnet-show",
@@ -54,7 +53,6 @@ _READ_ONLY_VERBS = frozenset(
         "show-body",
         "show-history",
         "history",
-        "fsck",
     }
 )
 
@@ -110,15 +108,15 @@ def _is_command_read_only(
     backend_method: str | None,
     profile: VersionProfileCatalog | None,
 ) -> bool:
-    if verb in _READ_ONLY_VERBS:
-        return True
-    if backend_method and is_read_only_method(backend_method):
-        return True
-    if profile is not None and backend_method and backend_method in profile.methods:
-        return profile.methods[backend_method].safety == "read"
     if (family, verb) in {("image", "orphans"), ("vnet", "orphans")}:
         return True
-    return False
+    if backend_method:
+        if backend_method.startswith("GET ") or is_read_only_method(backend_method):
+            return True
+        if profile is not None and backend_method in profile.methods:
+            return profile.methods[backend_method].safety == "read"
+        return False
+    return verb in _READ_ONLY_VERBS
 
 
 def build_catalog_entries() -> list[dict[str, Any]]:
@@ -278,8 +276,19 @@ def run_catalog_command(
             "target_ids": extract_target_ids(fam, v, arg_list),
         }
 
+    if not dry_run and not bool(entry["read_only"]) and client.config.mutation_policy == "deny":
+        raise PolicyError(
+            f"Context '{client.config.context_name or '<none>'}' denies "
+            f"mutating catalog command '{fam} {v}'.",
+            context=client.config.context_name,
+        )
+
     attr_name = fam.replace("-", "_")
-    service: Any = getattr(client, attr_name, None)
+    service: Any = (
+        OneFlowTemplateService(client.config)
+        if fam == "flow-template"
+        else getattr(client, attr_name, None)
+    )
     if service is None:
         raise ApiError(f"Resource family '{fam}' is not available on OneClient.")
 
@@ -290,7 +299,7 @@ def run_catalog_command(
         if not parsed.positionals:
             raise ApiError(f"Usage: {fam} show <id>")
         target: int | str
-        if fam in {"form", "provider_template"}:
+        if fam == "form":
             target = parsed.positionals[0]
         else:
             try:
