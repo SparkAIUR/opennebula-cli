@@ -5,8 +5,8 @@
 - Repo: `https://github.com/SparkAIUR/opennebula-cli`
 - PyPI package: `opennebula-cli`
 - Import package: `opennebula_cli`
-- Current public release: `7.4.0`
-- Version in this checkout: `7.4.2`, targeting OpenNebula 7.4.2 EE
+- Current public release: `7.4.2`
+- Version in this checkout: `7.4.2.post1`, targeting OpenNebula 7.4.2 EE with optional `opennebula-cli[mcp]`
 - Compatibility targets: OpenNebula `7.4.x` and retained `7.0.x`
 
 ## Mission
@@ -39,7 +39,9 @@ The repo is organized into these layers:
    Versioned command metadata and parity inventory.
 10. `plugins/`
     Future extension boundary.
-11. `dev/`
+11. `mcp/`
+    Optional `opennebula-cli[mcp]` shared UDS/TCP daemon, SQLite WAL state store, and stdio MCP shim.
+12. `dev/`
     Private maintainer tooling such as the context store and live capture support.
 
 ## CLI contract
@@ -134,6 +136,7 @@ Public docs:
 - `docs/workflows-vm-templates.mdx`
 - `docs/configuration.mdx`
 - `docs/sdk.mdx`
+- `docs/mcp-server.mdx`
 - `docs/testing.mdx`
 - `docs/parity-roadmap.mdx`
 - `docs/contributing.mdx`
@@ -168,12 +171,13 @@ Workers must adapt to concurrent edits and must not revert unrelated changes.
 ## Local maintainer workflow
 
 ```bash
-uv sync --group dev
+uv sync --extra mcp --group dev
 uv run one --help
+uv run opennebula-mcp --help
 uv run pytest
 uv run python tools/check_catalog_schema.py
 uv run python tools/check_command_coverage.py
-uv run python tools/check_release_version.py --tag v7.4.2
+uv run python tools/check_release_version.py --tag v7.4.2.post1
 uv build
 ```
 
