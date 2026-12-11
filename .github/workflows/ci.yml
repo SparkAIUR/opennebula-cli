@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: Sync
-        run: uv sync --group dev
+        run: uv sync --extra mcp --group dev
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy

@@ -1,0 +1,157 @@
+# MCP Server (`opennebula-mcp`)
+
+`opennebula-cli[mcp]` ships a local Model Context Protocol (MCP) server built on a shared
+background daemon and a thin stdio shim (`opennebula-mcp`).
+
+Base `opennebula-cli` (`one`, `one*`, and `OneClient`) never imports `mcp`, `httpx`, or
+`uvicorn`. Installing the `[mcp]` extra is strictly opt-in:
+
+```bash
+uv tool install 'opennebula-cli[mcp]'
+```
+
+If `opennebula-mcp` is invoked without the `[mcp]` extra installed, it prints an actionable
+install hint and exits with code `2`.
+
+## Architecture
+
+1. **Thin stdio shim (`opennebula-mcp`)**
+   - Each AI client (Antigravity, Claude, Codex, Orca) spawns `opennebula-mcp` over stdio.
+   - Startup acquires an exclusive `flock` on `daemon.lock` in `cache_dir` so simultaneous
+     client launches never race.
+   - If a healthy daemon with matching `version` and `git_hash` is already running, the shim
+     reuses it; if stale, it cleans up and spawns a fresh detached daemon.
+   - On version mismatch after an upgrade, an idle daemon is cleanly replaced; a daemon with
+     active ops or leases refuses replacement without `--force` (`DaemonBusyError`).
+
+2. **UDS-first + `127.0.0.1:0` fallback IPC (`0600` Bearer auth)**
+   - Primary transport binds an `AF_UNIX` socket (`daemon.sock`) with `0600` permissions when
+     `AF_UNIX` is available and the socket path is `<= 100` bytes (staying under macOS's
+     104-byte `sun_path` limit).
+   - Automatic fallback binds `127.0.0.1:0` (`transport="tcp"`) when `AF_UNIX` is unavailable,
+     the socket path exceeds 100 bytes, UDS bind fails, or `--transport tcp` / `--http` is set.
+   - Every HTTP route (including `GET /health` and optional `/mcp`) requires a 32-byte random
+     hex `Authorization: Bearer <token>` verified with `hmac.compare_digest`.
+   - Connection metadata is written atomically at `0600` to `daemon.json`.
+
+3. **SQLite WAL state store (`state.db` at `0600`)**
+   - `leases`: atomic exclusive resource leases (`vm:<id>`, `host:<id>`, `template:<id>`) with
+     TTL reaping and structured conflict errors (`LeaseConflictError`).
+   - `ops`: durable async operation state polled by a single background watcher in the daemon.
+   - `snapshots`: immutable `0600` JSON backups under `backups/` with SHA-256 `content_hash`.
+   - `audit_log`: secret-redacted operation history (passwords, bearer tokens, and auth
+     credentials are always scrubbed).
+
+4. **Per-session `PolicyTransport` isolation & read cache**
+   - Every `/rpc` request carries the caller's `SessionSelector` (`profile`, `context`,
+     `require_context`, `backend`, `config_path`).
+   - Each session resolves an isolated `OneClient`, ensuring read-only contexts
+     (`mutation_policy = "deny"`) fail closed on mutations even while sharing a daemon with a
+     read-write session.
+   - A short-TTL read cache (`OPENNEBULA_MCP_CACHE_TTL`, default `10s`) is scoped per client
+     and automatically invalidated across matching families/IDs on mutations.
+
+5. **Idle auto-exit**
+   - The daemon stays alive while any stdio client is connected, any async op is running, or
+     any lease is active. Once all three drop to zero for `OPENNEBULA_MCP_IDLE_TIMEOUT`
+     seconds (default `1800s`), the daemon exits and cleans up `daemon.sock` and `daemon.json`.
+
+## Configuration & Environment Overrides
+
+Default directories come from `platformdirs` (`user_cache_dir("opennebula-mcp")` and
+`user_state_dir("opennebula-mcp")`) and are created with `0700` permissions:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OPENNEBULA_MCP_STATE_DIR` | platformdirs state dir | Holds `state.db` and `backups/` |
+| `OPENNEBULA_MCP_CACHE_DIR` | platformdirs cache dir | Holds `daemon.lock`, `daemon.json`, `daemon.sock`, `daemon.log` |
+| `OPENNEBULA_MCP_TRANSPORT` | `auto` | `auto`, `uds`, or `tcp` |
+| `OPENNEBULA_MCP_IDLE_TIMEOUT` | `1800.0` | Idle auto-exit delay in seconds |
+| `OPENNEBULA_MCP_POLL_INTERVAL` | `2.0` | Background async op poll interval in seconds |
+| `OPENNEBULA_MCP_CACHE_TTL` | `10.0` | Short-TTL read cache duration in seconds |
+
+## Subcommands
+
+```bash
+opennebula-mcp [--profile NAME] [--context NAME] [--require-context NAME] [--backend auto|pyone|raw]
+opennebula-mcp daemon [--http 127.0.0.1:8765] [--transport auto|uds|tcp] [--idle-timeout 1800]
+opennebula-mcp status [--json]
+opennebula-mcp stop [--force] [--json]
+opennebula-mcp doctor [--json]
+opennebula-mcp version [--json]
+```
+
+- `opennebula-mcp doctor --json` checks directory `0700` permissions, `flock`, UDS socket length
+  and bind readiness, TCP loopback fallback readiness, read-only `OneClient.server_info()`, and
+  Orca CLI detection without performing any OpenNebula mutations.
+- `opennebula-mcp daemon --http 127.0.0.1:8765` also exposes the Bearer-protected MCP Streamable
+  HTTP endpoint at `/mcp`.
+
+## Tools (18) & Resources (4)
+
+### Reads (3)
+- `resource_list(family, scope?, filter_flag?, user_id?, start_id?, end_id?, state?, include_done?, filter?, select?, sort?, full?, official_schema?)`
+- `resource_show(family, resource_id, full?, official_schema?)`
+- `fleet_capacity(cluster_id?)`
+
+### Leases & Snapshots (5)
+- `lease_acquire(resource_key, owner, reason?, ttl_seconds?)`
+- `lease_release(lease_id, owner?)`
+- `lease_list(include_inactive?, resource_key?)`
+- `snapshot_list(resource_type?, resource_id?, limit?)`
+- `snapshot_show(snapshot_id)`
+
+### Guarded Mutations & Async Lifecycle (6)
+- `vm_lifecycle(vm_ids, action, wait?, async_op?, timeout?, notify?, lease_id?, owner?)`
+- `vm_migrate(vm_id, host_id, datastore_id?, mode?, enforce?, check_capacity?, wait?, async_op?, timeout?, notify?, lease_id?, owner?)`
+- `vm_resize(vm_id, cpu?, vcpu?, memory?, enforce?, wait?, async_op?, timeout?, notify?, lease_id?, owner?)`
+- `vm_updateconf(vm_id, set?, patch_text?, mode?, dry_run?, expected_hash?, wait?, lease_id?, owner?)`
+- `template_update(template_id, set?, patch_text?, mode?, dry_run?, expected_hash?, lease_id?, owner?)`
+- `host_maintenance(host_id, action, delete_recreate?, lease_id?, owner?)`
+
+### Async Op Tracking (2)
+- `op_status(op_id?, status?, limit?)`
+- `op_wait(op_id, timeout?)`
+
+### Catalog Escape Hatch (2)
+- `catalog_search(query, family?, limit?)`
+- `catalog_run(family, verb, args?, lease_id?, auto_lease?, dry_run?, owner?)`
+
+### MCP Resources (4)
+- `one://hosts`
+- `one://vms`
+- `one://leases`
+- `one://ops`
+
+## Client Configuration Examples
+
+### Antigravity / Claude / Codex / Orca (`mcpServers` JSON)
+
+```json
+{
+  "mcpServers": {
+    "opennebula": {
+      "command": "opennebula-mcp",
+      "args": ["--context", "spark-prod-ro", "--require-context", "spark-prod-ro"]
+    }
+  }
+}
+```
+
+For read-write operations with Orca async notifications:
+
+```json
+{
+  "mcpServers": {
+    "opennebula-admin": {
+      "command": "opennebula-mcp",
+      "args": ["--context", "spark-prod", "--require-context", "spark-prod"]
+    }
+  }
+}
+```
+
+When `notify` is passed to `vm_lifecycle`, `vm_migrate`, or `vm_resize` with `async_op=True`
+(e.g. `notify={"to": "coordinator"}` or `notify="coordinator"`), the daemon writes the body to
+a `0600` temp file and runs `<orca> orchestration send --body-file <tmp>` when the operation
+reaches a terminal state.

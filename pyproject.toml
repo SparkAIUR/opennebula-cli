@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "opennebula-cli"
-version = "7.4.2"
+version = "7.4.2.post1"
 description = "Modern Python CLI and SDK for OpenNebula"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -34,6 +34,13 @@ dependencies = [
   "six>=1.17.0,<2",
   "rich>=14.3.3,<15",
   "typer>=0.24.1,<0.25",
+]
+
+[project.optional-dependencies]
+mcp = [
+  "mcp>=2.0,<3",
+  "httpx>=0.27,<1",
+  "uvicorn>=0.30,<1",
 ]
 
 [project.urls]
@@ -77,6 +84,7 @@ oneprovider = "opennebula_cli.compat.oneprovider:main"
 oneprovider-template = "opennebula_cli.compat.oneprovider_template:main"
 oneprovision = "opennebula_cli.compat.oneprovision:main"
 oneprovision-template = "opennebula_cli.compat.oneprovision_template:main"
+opennebula-mcp = "opennebula_cli.mcp.__main__:main"
 
 [project.entry-points."opennebula_cli.plugins"]
 builtin = "opennebula_cli.plugins.builtin:plugin"

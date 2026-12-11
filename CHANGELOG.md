@@ -1,5 +1,23 @@
 # Changelog
 
+## 7.4.2.post1
+
+- Add optional `opennebula-cli[mcp]` extra (`mcp`, `httpx`, `uvicorn`) and `opennebula-mcp`
+  entrypoint while keeping base `one` and `OneClient` free of MCP runtime dependencies.
+- Add shared background MCP daemon (`src/opennebula_cli/mcp/`) with primary `0600` Unix domain
+  socket IPC (`<= 100` bytes `sun_path` guard) and automatic `127.0.0.1:0` TCP fallback, protected
+  on every route by a `0600` cryptographically random Bearer token (`daemon.json`).
+- Add `flock`-serialized stdio shim auto-spawn, version-mismatch replacement (refusing when busy),
+  short-TTL read cache with mutation invalidation, per-session `PolicyTransport` isolation, and
+  idle auto-exit when clients, active ops, and active leases are all zero.
+- Add thread-safe SQLite WAL state store (`state.db` at `0600`) for atomic resource leases,
+  async operation tracking, immutable `0600` pre-mutation configuration snapshots, and
+  secret-redacted audit logging.
+- Expose 18 hybrid MCP tools (reads, leases/snapshots, guarded VM/template/host mutations, async
+  op status/wait, and `catalog_search`/`catalog_run`) plus 4 MCP resources (`one://hosts`,
+  `one://vms`, `one://leases`, `one://ops`), optional Orca `--body-file` notifications, and
+  `daemon`/`status`/`stop`/`doctor`/`version` subcommands.
+
 ## 7.4.2
 
 - Target OpenNebula 7.4.2 EE with the 7.4 profile and retain 7.0.x compatibility.

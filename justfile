@@ -4,7 +4,7 @@ default:
     @just --list
 
 sync:
-    uv sync --group dev
+    uv sync --extra mcp --group dev
 
 lint:
     uv run ruff check src tests
@@ -24,7 +24,7 @@ snapshot:
 catalog:
     uv run python tools/check_catalog_schema.py
 
-release-preflight tag="v7.4.2":
+release-preflight tag="v7.4.2.post1":
     uv run python tools/check_release_version.py --tag {{tag}}
 
 check:

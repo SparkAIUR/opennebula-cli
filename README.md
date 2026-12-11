@@ -17,25 +17,32 @@ It is built for operators, platform teams, CI/CD pipelines, and Python automatio
 Install the release that matches the OpenNebula compatibility line you want:
 
 ```bash
-uv tool install opennebula-cli==7.4.0
+uv tool install opennebula-cli==7.4.2.post1
+```
+
+To include the optional MCP server (`opennebula-mcp`):
+
+```bash
+uv tool install 'opennebula-cli[mcp]==7.4.2.post1'
 ```
 
 Run it without installing permanently:
 
 ```bash
-uvx --from opennebula-cli==7.4.0 one --help
+uvx --from opennebula-cli==7.4.2.post1 one --help
 ```
 
 For local development:
 
 ```bash
-uv sync --group dev
+uv sync --extra mcp --group dev
 uv run one --help
 uv run onevm --help
+uv run opennebula-mcp doctor --json
 ```
 
 This checkout targets OpenNebula 7.4.2 EE. See the [compatibility audit](docs/upstream-compatibility.mdx)
-for upstream references and validation results.
+for upstream references and validation results, and [MCP Server](docs/mcp-server.mdx) for `opennebula-mcp`.
 
 ## Authenticate safely
 
@@ -351,8 +358,8 @@ These scripts intentionally cover the repeatable host-preparation and read-only 
 
 Public package versions now mirror the OpenNebula compatibility target.
 
-- current release: `7.4.0`
-- version in this checkout: `7.4.2`
+- current release: `7.4.2`
+- version in this checkout: `7.4.2.post1`
 - compatibility targets: OpenNebula `7.4.x` and retained `7.0.x`
 - historical bootstrap release: `0.1.0`
 
@@ -361,8 +368,8 @@ are integrated, check out the integrated commit and run the release preflight
 before tagging it.
 
 ```bash
-uv run python tools/check_release_version.py --tag v7.4.2
-git tag -a v7.4.2 -m "Release v7.4.2"
+uv run python tools/check_release_version.py --tag v7.4.2.post1
+git tag -a v7.4.2.post1 -m "Release v7.4.2.post1"
 ```
 
 ## Docs
@@ -375,6 +382,7 @@ Tracked public documentation lives in [`docs/`](docs/):
 - `docs/workflows-vm-templates.mdx`
 - `docs/configuration.mdx`
 - `docs/sdk.mdx`
+- `docs/mcp-server.mdx`
 - `docs/testing.mdx`
 - `docs/parity-roadmap.mdx`
 - `docs/contributing.mdx`
@@ -395,7 +403,7 @@ If you use [`just`](https://github.com/casey/just), an equivalent workflow is:
 ```bash
 just check
 just build
-just release-preflight v7.4.2
+just release-preflight v7.4.2.post1
 ```
 
 ## License
