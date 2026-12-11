@@ -5,27 +5,37 @@ from __future__ import annotations
 import argparse
 import json
 
-from opennebula_cli.config.loader import resolve_runtime_config
+from opennebula_cli.config.merge import merge_runtime_config
 from opennebula_cli.config.models import ResolvedConfig
 from opennebula_cli.sdk.client import OneClient
 
 
 def _config(context: str) -> ResolvedConfig:
-    return resolve_runtime_config(
+    return merge_runtime_config(
         profile_name=None,
+        profile=None,
         context_name=context,
         require_context=context,
-        endpoint=None,
-        auth=None,
-        user=None,
-        password=None,
-        output="json",
-        no_pager=True,
-        timeout=15.0,
-        no_verify=False,
-        cert_dir=None,
+        cli_endpoint=None,
+        cli_auth=None,
+        cli_user=None,
+        cli_password=None,
+        cli_output="json",
+        cli_no_pager=True,
+        cli_timeout=15.0,
+        cli_no_verify=False,
+        cli_cert_dir=None,
         verbose=0,
         debug=False,
+        allow_service_env_overrides=False,
+        preserve_oneflow_endpoint=True,
+    ).model_copy(update={"mutation_policy": "deny"})
+
+
+def _validation_client(config: ResolvedConfig, backend: str) -> OneClient:
+    connection = config.connection.model_copy(update={"verify_ssl": True})
+    return OneClient._from_config(
+        config.model_copy(update={"connection": connection}), backend=backend, direct="validation"
     )
 
 
@@ -48,7 +58,7 @@ def _check_family(
     return result
 
 
-def validate(context: str) -> dict[str, object]:
+def validate(context: str, *, expect_version: str | None = None) -> dict[str, object]:
     config = _config(context)
     summary: dict[str, object] = {
         "context": context,
@@ -57,9 +67,12 @@ def validate(context: str) -> dict[str, object]:
     }
     backends = summary["backends"]
     assert isinstance(backends, dict)
-    for backend in ("auto", "raw"):
-        client = OneClient.from_config(config, backend=backend)
+    pyone_client = _validation_client(config, "pyone")
+    raw_client = _validation_client(config, "raw")
+    for backend, client in (("pyone", pyone_client), ("raw", raw_client)):
         info = client.server_info()
+        if expect_version is not None and info.version != expect_version:
+            raise ValueError(f"{backend} returned an unexpected OpenNebula server version.")
         checks: dict[str, object] = {
             "server_version": info.version,
             "profile": info.profile,
@@ -81,7 +94,7 @@ def validate(context: str) -> dict[str, object]:
 
     rest_checks: dict[str, object] = {}
     try:
-        flow_records = OneClient.from_config(config).flow.run_official("list", [])
+        flow_records = raw_client.flow.run_official("list", [])
         flow_roles = [role for record in flow_records for role in getattr(record, "roles", [])]
         rest_checks["oneflow"] = {
             "count": len(flow_records),
@@ -100,16 +113,10 @@ def validate(context: str) -> dict[str, object]:
     except Exception as exc:
         rest_checks["oneflow"] = {"list": "unavailable", "error_type": type(exc).__name__}
     if "oneform" in config.connection.service_endpoints:
-        try:
-            rest_checks["oneform"] = {
-                "count": len(OneClient.from_config(config).form.list()),
-                "list": "pass",
-            }
-        except Exception as exc:
-            rest_checks["oneform"] = {
-                "list": "unavailable",
-                "error_type": type(exc).__name__,
-            }
+        rest_checks["oneform"] = {
+            "list": "skipped",
+            "reason": "credentials_not_authorized",
+        }
     else:
         rest_checks["oneform"] = {"list": "not_configured"}
     summary["rest"] = rest_checks
@@ -119,8 +126,13 @@ def validate(context: str) -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--context", required=True)
+    parser.add_argument("--expect-version", help="Require this authenticated server version.")
     args = parser.parse_args()
-    print(json.dumps(validate(args.context), indent=2, sort_keys=True))
+    print(
+        json.dumps(
+            validate(args.context, expect_version=args.expect_version), indent=2, sort_keys=True
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -1,11 +1,19 @@
 """Typer application entrypoint."""
 
+from __future__ import annotations
+
+import ssl
 from collections.abc import Callable
+from typing import Any
+from urllib.error import HTTPError
+from urllib.request import Request
 
 import click
 import typer
+import typer.core
 
 from opennebula_cli.cli.agents_guide import AGENTS_GUIDE
+from opennebula_cli.cli.argv import ALL_KNOWN_GLOBAL_OPTIONS
 from opennebula_cli.cli.error_handlers import raise_cli_error
 from opennebula_cli.cli.resources import (
     acct,
@@ -43,15 +51,93 @@ from opennebula_cli.cli.resources import (
     zone,
 )
 from opennebula_cli.cli.state import AppState, build_app_state
-from opennebula_cli.config.models import CANONICAL_OUTPUT_MODE_HELP
+from opennebula_cli.config.endpoints import split_endpoint
+from opennebula_cli.config.models import CANONICAL_OUTPUT_MODE_HELP, ConnectionSettings
 from opennebula_cli.lock_enforcer import ensure_command_allowed
+from opennebula_cli.transports.rest import _direct_opener
 from opennebula_cli.versioning import app_version, git_hash
 
+
+class _HintingTyperGroup(typer.core.TyperGroup):
+    """Attach placement hints when a global option is passed after a subcommand."""
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except click.NoSuchOption as exc:
+            if exc.option_name in ALL_KNOWN_GLOBAL_OPTIONS:
+                exc.message = (
+                    f"{exc.message}\n"
+                    f"Hint: '{exc.option_name}' is a global option. Place it before the "
+                    f"resource command: one {exc.option_name} <resource> <verb> ..."
+                )
+            raise
+
+
 app = typer.Typer(
+    cls=_HintingTyperGroup,
     no_args_is_help=True,
     pretty_exceptions_enable=False,
     help="Modern OpenNebula CLI and SDK for OpenNebula 7.0.x and 7.4.x.",
 )
+
+
+def _version_callback(value: bool) -> None:
+    if not value:
+        return
+    ver = app_version()
+    rev = git_hash()
+    if rev != "unknown":
+        typer.echo(f"opennebula-cli {ver} ({rev})")
+    else:
+        typer.echo(f"opennebula-cli {ver}")
+    raise typer.Exit(0)
+
+
+def _probe_service_endpoint(endpoint: str, connection: ConnectionSettings) -> dict[str, Any]:
+    """Perform a fast read-only HTTP reachability check on a configured service endpoint."""
+
+    parsed = split_endpoint(endpoint)
+    ssl_context: ssl.SSLContext | None = None
+    if parsed.scheme == "https":
+        if connection.verify_ssl:
+            ssl_context = ssl.create_default_context(capath=connection.cert_dir)
+        else:
+            ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
+    opener = _direct_opener(ssl_context, hostname=parsed.hostname)
+    timeout = min(float(connection.timeout), 5.0)
+    for method in ("HEAD", "GET"):
+        request = Request(endpoint, method=method)
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return {
+                    "configured": True,
+                    "endpoint": endpoint,
+                    "reachable": True,
+                    "status_code": getattr(response, "status", 200),
+                }
+        except HTTPError as exc:
+            code = int(exc.code)
+            exc.close()
+            if method == "HEAD" and code == 405:
+                continue
+            return {
+                "configured": True,
+                "endpoint": endpoint,
+                "reachable": True,
+                "status_code": code,
+            }
+        except Exception as exc:
+            return {
+                "configured": True,
+                "endpoint": endpoint,
+                "reachable": False,
+                "status_code": None,
+                "error": str(exc),
+            }
+    return {"configured": True, "endpoint": endpoint, "reachable": False, "status_code": None}
 
 
 def _resource_lock_callback(resource_name: str) -> Callable[[typer.Context], None]:
@@ -159,7 +245,14 @@ def show_capabilities(ctx: typer.Context) -> None:
 
 
 @app.command("doctor")
-def doctor(ctx: typer.Context) -> None:
+def doctor(
+    ctx: typer.Context,
+    check_services: bool = typer.Option(
+        False,
+        "--check-services",
+        help="Perform fast read-only HTTP reachability checks on configured service endpoints.",
+    ),
+) -> None:
     """Check authenticated XML-RPC identity and configured service endpoints."""
 
     state = ctx.find_object(AppState)
@@ -169,9 +262,19 @@ def doctor(ctx: typer.Context) -> None:
         client = state.client()
         config = state.resolve_config()
         info = client.server_info()
+        services_status: dict[str, Any] = {}
+        for name, service_endpoint in sorted(config.connection.service_endpoints.items()):
+            if check_services:
+                services_status[name] = _probe_service_endpoint(
+                    service_endpoint, config.connection
+                )
+            else:
+                services_status[name] = {"configured": True, "endpoint": service_endpoint}
         state.render(
             {
                 "healthy": True,
+                "cli_version": app_version(),
+                "git_hash": git_hash(),
                 "context": config.context_name,
                 "xmlrpc": {
                     "authenticated": True,
@@ -180,10 +283,7 @@ def doctor(ctx: typer.Context) -> None:
                     "profile": info.profile,
                     "transport": info.transport,
                 },
-                "services": {
-                    name: {"configured": True, "endpoint": endpoint}
-                    for name, endpoint in sorted(config.connection.service_endpoints.items())
-                },
+                "services": services_status,
                 "config_sources": {
                     "auth": config.auth.source,
                     "profile": config.profile,
@@ -199,6 +299,14 @@ def doctor(ctx: typer.Context) -> None:
 
 @app.callback()
 def root_callback(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show version and build revision, then exit.",
+    ),
     profile: str | None = typer.Option(None, "--profile", help="Profile name"),
     context_name: str | None = typer.Option(
         None, "--context", help="Select a stored context for this command."
@@ -238,6 +346,7 @@ def root_callback(
 ) -> None:
     """Build runtime state for subcommands."""
 
+    _ = version
     ctx = click.get_current_context()
     if ctx.resilient_parsing:
         return

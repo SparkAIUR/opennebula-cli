@@ -28,6 +28,7 @@ def resolve_runtime_config(
     verbose: int,
     debug: bool,
     config_path: Path | None = None,
+    bind_required_context: bool = False,
 ) -> ResolvedConfig:
     """Resolve runtime config from all supported inputs."""
 
@@ -54,4 +55,5 @@ def resolve_runtime_config(
         cli_cert_dir=cert_dir,
         verbose=verbose,
         debug=debug,
+        bind_required_context=bind_required_context,
     )

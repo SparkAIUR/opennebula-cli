@@ -37,7 +37,6 @@ commands:
   provision-template: [instantiate, list, show, top]
 methods:
   one.system.version: {arguments: [], safety: read, idempotency: safe}
-  one.image.restore: {arguments: [image_id, datastore_id, options_template], safety: mutation, idempotency: non_idempotent}
   one.cluster.optimize: {arguments: [cluster_id], safety: mutation, idempotency: non_idempotent}
   one.cluster.planexecute: {arguments: [cluster_id], safety: mutation, idempotency: non_idempotent}
   one.cluster.plandelete: {arguments: [cluster_id], safety: mutation, idempotency: idempotent}

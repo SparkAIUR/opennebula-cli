@@ -22,6 +22,13 @@ class HostService:
         items = ensure_list(object_get(raw, "HOST"))
         return [Host.from_raw(item) for item in items]
 
+    def list_full(self) -> builtins.list[dict[str, Any]]:
+        """Return normalized raw host pool entries without dropping OpenNebula fields."""
+
+        raw = self._transport.call("one.hostpool.info")
+        items = ensure_list(object_get(raw, "HOST"))
+        return [normalize_mapping(item) for item in items]
+
     def show(self, host_id: int) -> Host:
         raw = self._transport.call("one.host.info", host_id)
         return Host.from_raw(raw)

@@ -17,7 +17,7 @@ Optional `just` workflow:
 just sync
 just check
 just build
-just release-preflight v7.4.1
+just release-preflight v7.4.2
 ```
 
 ## Contribution rules
@@ -39,15 +39,16 @@ Public package versions now mirror the targeted OpenNebula compatibility line.
 Rules:
 
 - release tags must equal `project.version`
+- create and push the release tag only after integration, pointing it at the integrated commit
 - GitHub Actions publishes to PyPI only when the pushed tag matches the package version exactly
 - `7.4.0` targets OpenNebula 7.4 and retains the complete 7.0 profile
-- `7.4.1` is the development compatibility update for upstream `release-7.4.1`
+- `7.4.2` targets the upstream Enterprise maintenance release and includes the unpublished 7.4.1 work
 - `0.1.0` remains only as the historical bootstrap release
 
 Preflight a release tag locally with:
 
 ```bash
-uv run python tools/check_release_version.py --tag v7.4.1
+uv run python tools/check_release_version.py --tag v7.4.2
 ```
 
 ## Required release gates

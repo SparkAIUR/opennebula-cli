@@ -6,10 +6,12 @@ import json
 import ssl
 from base64 import b64encode
 from collections.abc import Mapping
+from string import punctuation
 from urllib.error import HTTPError, URLError
-from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.config.models import ResolvedConfig
 from opennebula_cli.sdk.exceptions import ApiError, PolicyError
 from opennebula_cli.sdk.models.common import Ack, ensure_list
@@ -20,13 +22,15 @@ from opennebula_cli.services.official import (
     parse_official_args,
     require_positionals,
 )
+from opennebula_cli.transports.rest import _direct_opener, _prepare_direct_url
 
 
 class OneFlowService:
     """Official oneflow command support over OneFlow REST."""
 
-    def __init__(self, config: ResolvedConfig) -> None:
+    def __init__(self, config: ResolvedConfig, *, _direct: bool = False) -> None:
         self._config = config
+        self._direct = _direct
 
     def run_official(self, verb: str, argv: list[str]) -> object:
         parsed = parse_official_args(argv)
@@ -164,14 +168,25 @@ class OneFlowService:
 
         request = Request(target_url, method=method, headers=headers, data=payload)
 
+        connection = self._config.connection
         try:
-            with urlopen(
-                request,
-                timeout=self._config.connection.timeout,
-                context=self._ssl_context(),
-            ) as response:
+            if self._direct:
+                opener = _direct_opener(
+                    self._ssl_context(target_url), hostname=split_endpoint(target_url).hostname
+                )
+                response = opener.open(request, timeout=connection.timeout)
+            else:
+                response = urlopen(
+                    request,
+                    timeout=connection.timeout,
+                    context=self._ssl_context(connection.endpoint),
+                )
+            with response:
                 data = bytes(response.read())
         except HTTPError as exc:
+            if self._direct:
+                exc.close()
+                raise ApiError(f"OneFlow request failed with HTTP {exc.code}.") from None
             reason = str(exc.reason) if exc.reason is not None else f"HTTP {exc.code}"
             raise ApiError(f"OneFlow request failed ({method} {target_url}): {reason}") from exc
         except URLError as exc:
@@ -188,31 +203,42 @@ class OneFlowService:
     def _server_url(self, parsed: object) -> str:
         options = getattr(parsed, "options", {})
         explicit = options.get("server") or options.get("s")
-        if explicit:
-            return str(explicit).rstrip("/")
-        derived = self._config.connection.service_endpoints.get("oneflow")
-        if derived:
-            return derived.rstrip("/")
+        configured = explicit or self._config.connection.service_endpoints.get("oneflow")
+        if configured:
+            base_url = str(configured)
+            return base_url if self._direct else base_url.rstrip("/")
         endpoint = self._config.connection.endpoint
-        parsed_endpoint = urlparse(endpoint)
+        parsed_endpoint = split_endpoint(endpoint)
         if parsed_endpoint.scheme not in {"http", "https"} or not parsed_endpoint.hostname:
-            raise ApiError(f"Unable to derive OneFlow endpoint from ONE_XMLRPC: {endpoint}")
-        return f"{parsed_endpoint.scheme}://{parsed_endpoint.hostname}:2474".rstrip("/")
+            raise ApiError("Unable to derive OneFlow endpoint from ONE_XMLRPC.")
+        return f"{parsed_endpoint.scheme}://{parsed_endpoint.hostname}:2474"
 
     def _build_url(self, base_url: str, path: str, query: Mapping[str, str] | None) -> str:
+        if self._direct:
+            canonical, _ = _prepare_direct_url(base_url, use_url_auth=False)
+            parsed_base = split_endpoint(base_url)
+            target = parsed_base._replace(
+                netloc=split_endpoint(canonical).netloc,
+                path=f"{parsed_base.path.rstrip('/')}/{path.lstrip('/')}",
+                query="",
+                fragment="",
+            ).geturl()
+            if parsed_base.query or "?" in base_url.partition("#")[0]:
+                target = f"{target}?{parsed_base.query}"
+            return quote(target, safe=punctuation)
+
         parsed = urlparse(f"{base_url.rstrip('/')}/{path.lstrip('/')}")
         items = list(parse_qsl(parsed.query, keep_blank_values=True))
         if query:
             items.extend((str(key), str(value)) for key, value in query.items())
-        final: ParseResult = parsed._replace(query=urlencode(items, doseq=True))
-        return urlunparse(final)
+        return parsed._replace(query=urlencode(items, doseq=True)).geturl()
 
     def _basic_auth_token(self) -> str:
         raw = f"{self._config.auth.username}:{self._config.auth.secret}".encode()
         return b64encode(raw).decode("ascii")
 
-    def _ssl_context(self) -> ssl.SSLContext | None:
-        if not self._config.connection.endpoint.startswith("https://"):
+    def _ssl_context(self, endpoint: str) -> ssl.SSLContext | None:
+        if urlparse(endpoint).scheme != "https":
             return None
         context = ssl.create_default_context()
         if self._config.connection.cert_dir:

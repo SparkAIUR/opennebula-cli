@@ -6,9 +6,11 @@ import builtins
 import re
 import ssl
 import xmlrpc.client
-from typing import Any
+from http.client import HTTPConnection, HTTPSConnection
+from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.sdk.exceptions import (
     ApiError,
     ApiFault,
@@ -16,8 +18,76 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
+from opennebula_cli.transports.methods import uses_read_transport
+from opennebula_cli.transports.rest import _AbsoluteDnsHTTPSConnection, _prepare_direct_url
+
+if TYPE_CHECKING:
+    from _typeshed import SizedBuffer
 
 METHOD_PATTERN = re.compile(r"^one(?:\.[a-z][a-z0-9_]*){2,3}$")
+
+
+class _TimedTransport(xmlrpc.client.Transport):
+    def __init__(self, timeout: float, headers: tuple[tuple[str, str], ...]) -> None:
+        super().__init__(headers=headers)
+        self._timeout = timeout
+
+    def make_connection(self, host: str | tuple[str, dict[str, str]]) -> HTTPConnection:
+        connection = super().make_connection(host)
+        connection.timeout = self._timeout
+        return connection
+
+
+class _TimedSafeTransport(xmlrpc.client.SafeTransport):
+    context: ssl.SSLContext
+
+    def __init__(
+        self,
+        timeout: float,
+        context: ssl.SSLContext,
+        headers: tuple[tuple[str, str], ...],
+        *,
+        absolute_dns: bool,
+    ) -> None:
+        super().__init__(context=context, headers=headers)
+        self._timeout = timeout
+        self._absolute_dns = absolute_dns
+
+    def make_connection(self, host: str | tuple[str, dict[str, str]]) -> HTTPSConnection:
+        if self._absolute_dns:
+            cached_host, cached_connection = self._connection
+            if host == cached_host and isinstance(cached_connection, HTTPSConnection):
+                return cached_connection
+            authority, self._extra_headers, _ = self.get_host_info(host)
+            absolute_connection = _AbsoluteDnsHTTPSConnection(
+                authority, timeout=self._timeout, context=self.context
+            )
+            self._connection = host, absolute_connection
+            return absolute_connection
+        connection = super().make_connection(host)
+        connection.timeout = self._timeout
+        return connection
+
+
+def _single_request_and_close(
+    self: xmlrpc.client.Transport,
+    host: str | tuple[str, dict[str, str]],
+    handler: str,
+    request_body: SizedBuffer,
+    verbose: bool = False,
+) -> tuple[Any, ...]:
+    try:
+        return self.single_request(host, handler, request_body, verbose)
+    finally:
+        self.close()
+
+
+class _SingleRequestTransport(_TimedTransport):
+    request = _single_request_and_close
+
+
+class _SingleRequestSafeTransport(_TimedSafeTransport):
+    request = _single_request_and_close
 
 
 class RawXmlRpcTransport:
@@ -31,20 +101,43 @@ class RawXmlRpcTransport:
         timeout: float,
         verify_ssl: bool,
         cert_dir: str | None = None,
+        _canonical: bool = False,
     ) -> None:
         self._session = session
-        if endpoint.startswith("https://"):
+        headers: tuple[tuple[str, str], ...] = ()
+        if _canonical:
+            canonical_endpoint, _ = _prepare_direct_url(endpoint, use_url_auth=False)
+            original = split_endpoint(endpoint)
+            try:
+                _, native_headers, _ = xmlrpc.client.Transport().get_host_info(
+                    original.netloc
+                )
+            except UnicodeError:
+                raise ConnectionError("Invalid direct endpoint URL.") from None
+            headers = tuple(native_headers)
+            endpoint = split_endpoint(canonical_endpoint)._replace(
+                path=original.path, query=original.query
+            ).geturl()
+        parsed_endpoint = split_endpoint(endpoint)
+        if parsed_endpoint.scheme == "https":
             context = ssl.create_default_context()
             if cert_dir:
                 context.load_verify_locations(capath=cert_dir)
             if not verify_ssl:
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
-            transport: xmlrpc.client.Transport = xmlrpc.client.SafeTransport(context=context)
+            absolute_dns = _canonical and (parsed_endpoint.hostname or "").endswith(".")
+            transport: xmlrpc.client.Transport = _TimedSafeTransport(
+                timeout, context, headers, absolute_dns=absolute_dns
+            )
+            single: xmlrpc.client.Transport = _SingleRequestSafeTransport(
+                timeout, context, headers, absolute_dns=absolute_dns
+            )
         else:
-            transport = xmlrpc.client.Transport()
-        transport.timeout = timeout  # type: ignore[attr-defined]
+            transport = _TimedTransport(timeout, headers)
+            single = _SingleRequestTransport(timeout, headers)
         self._server = xmlrpc.client.ServerProxy(endpoint, transport=transport, allow_none=True)
+        self._single_server = xmlrpc.client.ServerProxy(endpoint, transport=single, allow_none=True)
 
     @property
     def name(self) -> str:
@@ -67,14 +160,21 @@ class RawXmlRpcTransport:
     def _invoke(self, method: str, *args: object) -> Any:
         self.validate_method(method)
         try:
-            target: Any = getattr(self._server, method)
+            server = self._server if uses_read_transport(method) else self._single_server
+            target: Any = getattr(server, method)
             response = target(self._session, *args)
             if (
                 isinstance(response, (list, tuple))
-                and len(response) == 3
+                and response
                 and isinstance(response[0], bool)
             ):
-                success, payload, code = response
+                if len(response) != 3 and (len(response) != 5 or response[0]):
+                    raise ApiError(
+                        "Unexpected OpenNebula XML-RPC response envelope.",
+                        method=method,
+                        transport=self.name,
+                    )
+                success, payload, code = response[:3]
                 if not success:
                     raise ApiFault(
                         str(payload),
@@ -85,8 +185,12 @@ class RawXmlRpcTransport:
                     )
                 return payload
             return response
-        except ApiFault:
+        except ApiError:
             raise
+        except xmlrpc.client.ProtocolError as exc:
+            raise ApiError(
+                f"XML-RPC HTTP error {exc.errcode}.", method=method, transport=self.name
+            ) from None
         except xmlrpc.client.Fault as exc:
             raise ApiFault(
                 str(exc),

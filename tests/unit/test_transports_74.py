@@ -28,6 +28,7 @@ def raw_transport(response: object) -> tuple[RawXmlRpcTransport, FakeServer]:
     server = FakeServer(response)
     transport._session = "secret-session"  # noqa: SLF001
     transport._server = server  # noqa: SLF001
+    transport._single_server = server  # noqa: SLF001
     return transport, server
 
 
@@ -67,6 +68,20 @@ def test_raw_transport_materializes_repeated_xml_vectors() -> None:
         ]
     }
     assert transport.call_raw("one.vmpool.infoextended", -2, -1, -1, -1) == xml
+
+
+@pytest.mark.parametrize("entrypoint", ["call", "call_raw"])
+@pytest.mark.parametrize(
+    "response",
+    [[False, "failed", 0x0800, 7], [True, 7, 0, 7, 0], [False, "failed", 0x0800, 7, 0, 0]],
+)
+def test_raw_transport_rejects_unpublished_response_envelopes(
+    entrypoint: str, response: list[object]
+) -> None:
+    transport, server = raw_transport(response)
+    with pytest.raises(ApiError, match="Unexpected OpenNebula XML-RPC response envelope"):
+        getattr(transport, entrypoint)("one.vm.restore", 7, 18, -1, 0)
+    assert server.calls == [("one.vm.restore", ("secret-session", 7, 18, -1, 0))]
 
 
 def test_policy_transport_preserves_literal_read_payload() -> None:

@@ -28,6 +28,13 @@ class ClusterService:
         items = ensure_list(object_get(raw, "CLUSTER"))
         return [Cluster.from_raw(item) for item in items]
 
+    def list_full(self) -> builtins.list[dict[str, Any]]:
+        """Return normalized raw cluster pool entries without dropping OpenNebula fields."""
+
+        raw = self._transport.call("one.clusterpool.info")
+        items = ensure_list(object_get(raw, "CLUSTER"))
+        return [normalize_mapping(item) for item in items]
+
     def show(self, cluster_id: int) -> Cluster:
         raw = self._transport.call("one.cluster.info", cluster_id)
         return Cluster.from_raw(raw)

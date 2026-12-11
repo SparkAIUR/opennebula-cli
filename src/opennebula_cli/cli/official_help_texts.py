@@ -208,8 +208,8 @@ OFFICIAL_COMMAND_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "orphans": "Shows orphans images (i.e images not referenced in any template).",
         "persistent": "Makes the given Image persistent.",
         "rename": "Renames the Image",
-        "restore": "Restore a backup image. Requires --datastore ID (or -d ID). "
-        "Supports --no-nic, --no-ip, --name, --increment, and --disk-id.",
+        "restore": "Image restore is unavailable for the 7.0 and 7.4 compatibility profiles "
+        "because OpenNebula cannot guarantee the recovery point.",
         "show": "Shows information for the given Image",
         "snapshot-delete": "Deletes a snapshot from the image",
         "snapshot-flatten": "Flattens the snapshot and removes all other snapshots in the image",
@@ -415,7 +415,8 @@ OFFICIAL_COMMAND_DESCRIPTIONS: dict[str, dict[str, str]] = {
         "resched": "Sets the rescheduling flag for the VM.",
         "resize": "Resizes the capacity of a Virtual Machine A template can be passed as a file "
         "with or the content via STDIN Bash symbols must be escaped on STDIN passing",
-        "restore": "Restore the Virtual Machine from the backup Image.",
+        "restore": "Restore all backed-up disks of a powered-off VM at the default recovery "
+        "point. Explicit increment and disk selection are unavailable.",
         "resume": "Resumes the execution of a saved VM States: STOPPED, SUSPENDED, UNDEPLOYED, "
         "POWEROFF, UNKNOWN",
         "save": "Clones the VM's source Template, replacing the disks with live snapshots of the "

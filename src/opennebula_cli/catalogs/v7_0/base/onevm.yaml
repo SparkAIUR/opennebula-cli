@@ -841,8 +841,7 @@ commands:
     parity:
       status: implemented
       source: official-cli
-      notes: Captured OpenNebula 7.0.2 command coverage; validated locally with fake/static
-        tests only.
+      notes: Whole-VM restore uses the default increment and all backed-up disks.
   resume:
     aliases: []
     handler: rpc

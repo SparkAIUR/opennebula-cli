@@ -11,6 +11,7 @@ import typer
 from opennebula_cli.cli.error_handlers import raise_cli_error
 from opennebula_cli.cli.runtime import require_state
 from opennebula_cli.sdk.client import OneClient
+from opennebula_cli.transports.methods import is_whole_vm_restore
 from opennebula_cli.transports.policy import is_read_only_method
 
 app = typer.Typer(no_args_is_help=True, help="Run guarded raw XML-RPC calls.")
@@ -71,7 +72,11 @@ def raw_call(
     args = _load_args(json_args, json_args_text)
     state = require_state(ctx)
     try:
-        raw_client = OneClient.from_config(state.resolve_config(), backend="raw")
+        bind_context = state.require_context is not None and is_whole_vm_restore(method, args)
+        config = state.resolve_config(bind_required_context=bind_context)
+        raw_client = OneClient._from_config(
+            config, backend="raw", direct="context-restore" if bind_context else None
+        )
         state.render(raw_client.raw.call(method, args), resource="raw")
     except Exception as exc:
         raise_cli_error(exc)

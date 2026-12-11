@@ -1,5 +1,55 @@
 # Changelog
 
+## 7.4.2
+
+- Target OpenNebula 7.4.2 EE with the 7.4 profile and retain 7.0.x compatibility.
+- Fix whole-VM restore to send the upstream defaults for the recovery point
+  and all backed-up disks. Explicit increment and disk selection are unavailable
+  on the 7.0 and 7.4 profiles.
+- Fix raw XML-RPC error handling when OpenNebula includes a resource ID and
+  replication index. Failed mutations surface an `ApiFault` instead of appearing
+  to succeed.
+- Normalize empty image templates so raw XML-RPC image lists and lookups work.
+- Record the previously unpublished 7.4.1 image restore wire findings.
+- Make `image restore` unavailable on the 7.0 and 7.4 profiles until OpenNebula
+  can guarantee the recovery point. The CLI and SDK reject the command before
+  contacting the server.
+- Add `one --version` / `-V` and `one<resource> --version` / `-V` eager flags
+  while keeping `one version` unchanged.
+- Normalize `decimal.Decimal`, `Enum`, `datetime`/`date`, `Path`, `bytes`,
+  XML-RPC `DateTime`/`Binary`, and dataclasses across all renderers and
+  `--value` / `--select` / `--filter` selection paths, fixing PyONE `--full`
+  JSON/YAML/table serialization crashes.
+- Fix `is_powered_off()` so `one vm poweroff --wait` and `poweroff-hard --wait`
+  wait for steady `POWEROFF/LCM_INIT` instead of returning prematurely on
+  `SHUTDOWN_POWEROFF` or treating `FAILED`/`DONE` as success; add `fail_predicate`
+  abort and last-state timeout details to `wait_for()`.
+- Add unified duration `--timeout` parsing (`s`/`m`/`h`) and `--wait` support
+  across `vm resume`, `vm reboot`, `vm reboot-hard`, `vm undeploy`, `vm terminate`,
+  `vm suspend`, `vm stop`, `vm migrate` (including `--poff`/`--poff-hard`),
+  `vm resize`, and `template instantiate`.
+- Add fail-fast `validate_vm_wait_states()` on `one vm wait` (rejecting LCM
+  states passed to `--state` such as `--state RUNNING` with actionable hints).
+- Map authoritative OpenNebula 7.4.2 state/type enums for hosts, images
+  (including `BACKUP` and `FILESYSTEM`), datastores (including `BACKUP`), and
+  virtual networks, and extract `Vm.host` / `Vm.host_id` from the latest
+  `HISTORY_RECORDS.HISTORY` entry.
+- Add `list_full()` and server-side pool scoping (`--scope`, `--filter-flag`,
+  `--user-id`, `--start-id`, `--end-id`, `--state`, `--all-states`/`--include-done`)
+  on list commands, emit `<RESOURCE_POOL><RESOURCE>` under
+  `--official-schema --output xml`, and ignore missing nested keys in `--filter`.
+- Promote `vm {resize,updateconf,migrate,update,undeploy,terminate,suspend,stop}`
+  and `template update` to typed commands with full `--help`, fix Rich markup
+  stripping in `official.py`, and render catalog-backed usage/arguments/options
+  for remaining official parity commands.
+- Fix `one.vm.updateconf` to pass explicit `update_type` (`1` merge / `0` replace),
+  add `--set`, `--merge`/`--patch`/`--replace`, `--dry-run`, `--diff`, stdin
+  (`-`), destructive-wipe guards, and client-side vector merging on
+  `template update`.
+- Unify global display-option hoisting across `one` and `one<resource>`, add
+  misplaced global-option hints, print `--debug` tracebacks to stderr, and add
+  `cli_version`, `git_hash`, and `--check-services` to `one doctor`.
+
 ## 7.4.1 - Unreleased
 
 - Reviewed upstream `release-7.4.1` at `108d8922c2073b0950281bc3f8ed86782e527fff`.

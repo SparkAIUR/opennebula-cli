@@ -8,11 +8,13 @@ these operations later when a command needs richer SDK models.
 from __future__ import annotations
 
 import base64
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Never
 
-from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError
+from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError, UnsupportedCapabilityError
 from opennebula_cli.sdk.models.common import Ack, ensure_list, normalize_value, object_get
 from opennebula_cli.transports.base import OpenNebulaTransport
 
@@ -79,8 +81,6 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
             normalized = name.replace("-", "_")
             if separator:
                 options[normalized] = value
-            elif normalized in {"no_nic", "no_ip"}:
-                flags.add(normalized)
             elif index + 1 < len(argv) and not argv[index + 1].startswith("-"):
                 options[normalized] = argv[index + 1]
                 index += 1
@@ -100,6 +100,52 @@ def parse_official_args(argv: list[str]) -> ParsedArgs:
         positionals.append(token)
         index += 1
     return ParsedArgs(positionals=positionals, options=options, flags=flags)
+
+
+def parse_vm_restore_args(argv: list[str]) -> ParsedArgs:
+    vm_selectors = {
+        "--increment": "explicit increment selection",
+        "--disk-id": "individual disk selection",
+        "--disk_id": "individual disk selection",
+    }
+    parsed = ParsedArgs([], {}, set())
+    for token in argv:
+        if not token.startswith("-"):
+            parsed.positionals.append(token)
+            continue
+
+        option = token.partition("=")[0] if token.startswith("--") else token
+        if (selector := vm_selectors.get(option)) is not None:
+            raise UnsupportedCapabilityError(
+                f"VM restore does not support {selector} on the 7.0 and 7.4 profiles.",
+                method="one.vm.restore",
+            )
+        raise ApiError(f"Unknown vm restore option: {option}.")
+
+    if len(parsed.positionals) != 2:
+        raise ApiError("Usage: vm restore <vmid> <imageid>")
+    _validate_restore_id(parsed.positionals[0], "VM ID")
+    _validate_restore_id(parsed.positionals[1], "image ID")
+    return parsed
+
+
+def _validate_restore_id(value: str, label: str) -> None:
+    maximum = 2**31 - 1
+    message = f"Restore {label} must be an integer from 0 to {maximum}."
+    try:
+        identifier = int(value)
+    except ValueError as exc:
+        raise ApiError(message) from exc
+    if not 0 <= identifier <= maximum or not re.fullmatch(r"[+-]?[0-9]+", value):
+        raise ApiError(message)
+
+
+def reject_image_restore() -> Never:
+    raise UnsupportedCapabilityError(
+        "Image restore is unavailable for the 7.0 and 7.4 compatibility profiles "
+        "because OpenNebula cannot guarantee the recovery point.",
+        method="one.image.restore",
+    )
 
 
 def parse_id_list(value: str) -> list[int]:
@@ -141,6 +187,10 @@ def section(name: str, attrs: Sequence[tuple[str, object]]) -> str:
 
 
 def read_template_file(path_raw: str) -> str:
+    if path_raw == "-":
+        import sys
+
+        return sys.stdin.read()
     path = Path(path_raw).expanduser()
     try:
         return path.read_text(encoding="utf-8")
@@ -373,7 +423,13 @@ def run_official_command(
 ) -> object:
     """Run a captured official command through XML-RPC-shaped operations."""
 
-    parsed = parse_official_args(argv)
+    if (family, verb) == ("image", "restore"):
+        reject_image_restore()
+    parsed = (
+        parse_vm_restore_args(argv)
+        if (family, verb) == ("vm", "restore")
+        else parse_official_args(argv)
+    )
     if verb in {"top"}:
         return _pool_snapshot(transport, family, parsed)
     if verb in {"chgrp", "chmod", "chown", "rename", "lock", "unlock", "delete", "update"}:
@@ -449,12 +505,17 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
         )
         enforce = "enforce" in parsed.flags
         live = "live" in parsed.flags
+        poff = "poff" in parsed.flags
+        poff_hard = "poff_hard" in parsed.flags
+        migrate_type = 2 if poff_hard else (1 if poff else 0)
         results: list[Ack] = []
         for vm_id in ids:
             if verb == "deploy":
                 transport.call(f"{prefix}.deploy", vm_id, host_id, enforce, datastore_id)
             else:
-                transport.call(f"{prefix}.migrate", vm_id, host_id, live, enforce, datastore_id)
+                transport.call(
+                    f"{prefix}.migrate", vm_id, host_id, live, enforce, datastore_id, migrate_type
+                )
             results.append(_ack("vm", vm_id, verb))
         return results
     if verb == "resize":
@@ -482,10 +543,8 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
         transport.call(f"{prefix}.backupmode", vm_id, positionals[1].upper())
         return _ack("vm", vm_id, verb)
     if verb == "restore":
-        positionals = require_positionals(parsed, 2, "restore <vmid> <imageid>")
-        vm_id = int(positionals[0])
-        increment = int(parsed.options["increment"]) if "increment" in parsed.options else -1
-        transport.call(f"{prefix}.restore", vm_id, int(positionals[1]), increment)
+        vm_id, image_id = map(int, parsed.positionals)
+        transport.call(f"{prefix}.restore", vm_id, image_id, -1, -1)
         return _ack("vm", vm_id, verb)
     if verb == "disk-resize":
         positionals = require_positionals(parsed, 3, "disk-resize <vmid> <diskid> <size>")
@@ -532,7 +591,12 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
             template_text = template_from_args(
                 ParsedArgs(positionals[1:], parsed.options, parsed.flags)
             )
-            transport.call(f"{prefix}.updateconf", vm_id, template_text)
+            append = (
+                "append" in parsed.flags
+                or "merge" in parsed.flags
+                or parsed.options.get("append", "").lower() == "true"
+            )
+            transport.call(f"{prefix}.updateconf", vm_id, template_text, 1 if append else 0)
         return _ack("vm", vm_id, verb)
     if verb in {"ssh", "vnc", "port-forward"}:
         vm_id = int(require_positionals(parsed, 1, f"{verb} <vmid>")[0])
@@ -738,31 +802,6 @@ def _run_image(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) ->
             action=verb,
             trailing_args=(enabled,),
         )
-    if verb == "restore":
-        image_id = int(require_positionals(parsed, 1, "restore <imageid>")[0])
-        datastore = parsed.options.get("datastore", parsed.options.get("d"))
-        if datastore is None:
-            raise ApiError("image restore requires --datastore <id> (or -d <id>).")
-        try:
-            datastore_id = int(datastore)
-        except ValueError as exc:
-            raise ApiError("image restore datastore must be a non-negative integer ID.") from exc
-        if datastore_id < 0:
-            raise ApiError("image restore datastore must be a non-negative integer ID.")
-        restore_options: list[str] = []
-        for flag in ("no_nic", "no_ip"):
-            if flag in parsed.flags:
-                restore_options.append(f'{flag.upper()} = "YES"')
-        for option, key in (
-            ("name", "NAME"),
-            ("increment", "INCREMENT_ID"),
-            ("disk_id", "DISK_ID"),
-        ):
-            if option in parsed.options:
-                restore_options.append(f"{key} = {quote_template_value(parsed.options[option])}")
-        options_template = "\n".join(restore_options) + ("\n" if restore_options else "")
-        transport.call(f"{prefix}.restore", image_id, datastore_id, options_template)
-        return _ack("image", image_id, verb)
     if verb in {"snapshot-delete", "snapshot-flatten", "snapshot-revert"}:
         positionals = require_positionals(parsed, 2, f"{verb} <imageid> <snapshot_id>")
         image_id = int(positionals[0])

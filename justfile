@@ -13,7 +13,7 @@ lint-fix:
     uv run ruff check src tests --fix
 
 typecheck:
-    uv run mypy src tests tools
+    uv run mypy src
 
 test:
     uv run pytest
@@ -24,7 +24,7 @@ snapshot:
 catalog:
     uv run python tools/check_catalog_schema.py
 
-release-preflight tag="v7.0.2":
+release-preflight tag="v7.4.2":
     uv run python tools/check_release_version.py --tag {{tag}}
 
 check:

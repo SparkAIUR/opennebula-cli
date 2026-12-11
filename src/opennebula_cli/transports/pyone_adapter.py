@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import builtins
 import inspect
+import os
 import re
 import ssl
 import xmlrpc.client
-from typing import Any
+from functools import cached_property
+from http.client import IncompleteRead
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
+from opennebula_cli.config.endpoints import split_endpoint
 from opennebula_cli.sdk.exceptions import (
     ApiError,
     ApiFault,
@@ -17,6 +23,85 @@ from opennebula_cli.sdk.exceptions import (
     TimeoutError,
     TlsError,
 )
+from opennebula_cli.transports.methods import is_whole_vm_restore
+from opennebula_cli.transports.rest import _direct_opener, _prepare_direct_url
+
+if TYPE_CHECKING:
+    from _typeshed import SizedBuffer
+
+
+DirectPurpose = Literal["validation", "restore", "context-restore"]
+
+
+class _DirectXmlRpcTransport(xmlrpc.client.Transport):
+    def __init__(
+        self,
+        endpoint: str,
+        timeout: float,
+        verify_ssl: bool,
+        cert_dir: str | None,
+        *,
+        validation: bool,
+        use_netrc: bool,
+    ) -> None:
+        super().__init__()
+        self._endpoint = endpoint
+        self._scheme = split_endpoint(endpoint).scheme
+        self._timeout = timeout
+        self._verify_ssl = verify_ssl
+        self._cert_dir = cert_dir
+        self._validation = validation
+        self._use_netrc = use_netrc
+
+    def _ssl_context(self) -> ssl.SSLContext | None:
+        if self._scheme != "https":
+            return None
+        if not self._verify_ssl:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            return context
+
+        from requests.certs import where  # type: ignore[import-untyped]
+
+        if self._validation:
+            context = ssl.create_default_context()
+            context.load_verify_locations(cafile=where(), capath=self._cert_dir)
+        else:
+            bundle = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE")
+            if not bundle:
+                context = ssl.create_default_context(cafile=where(), capath=self._cert_dir)
+            elif os.path.isdir(bundle):
+                context = ssl.create_default_context(capath=bundle)
+            else:
+                context = ssl.create_default_context(cafile=bundle)
+        context.hostname_checks_common_name = False
+        return context
+
+    def request(
+        self,
+        host: str | tuple[str, dict[str, str]],
+        handler: str,
+        request_body: SizedBuffer,
+        verbose: bool = False,
+    ) -> tuple[Any, ...]:
+        url, authorization = _prepare_direct_url(
+            self._endpoint, use_netrc=self._use_netrc, request_target=handler
+        )
+        request = Request(
+            url,
+            data=bytes(request_body),
+            headers={"Content-Type": "text/xml"},
+            method="POST",
+        )
+        if authorization is not None:
+            request.add_header("Authorization", authorization)
+        opener = _direct_opener(self._ssl_context(), hostname=split_endpoint(url).hostname)
+        with opener.open(request, timeout=self._timeout) as response:
+            parser, unmarshaller = self.getparser()
+            parser.feed(response.read())
+            parser.close()
+            return unmarshaller.close()
 
 
 class PyoneTransport:
@@ -30,19 +115,50 @@ class PyoneTransport:
         timeout: float,
         verify_ssl: bool,
         cert_dir: str | None = None,
+        _direct: DirectPurpose | None = None,
     ) -> None:
         try:
             import pyone
         except ImportError as exc:  # pragma: no cover - dependency error is environment-specific
             raise ConnectionError("pyone is not installed.") from exc
 
-        kwargs: dict[str, object] = {"session": session, "timeout": timeout}
+        kwargs: dict[str, object] = {"session": session, "protocol": "xmlrpc"}
         parameters = inspect.signature(pyone.OneServer).parameters
         if "https_verify" in parameters:
             kwargs["https_verify"] = verify_ssl
         if cert_dir and "cert_dir" in parameters:
             kwargs["cert_dir"] = cert_dir
-        self._client = pyone.OneServer(endpoint, **kwargs)
+        configured_endpoint = endpoint
+        parsed = split_endpoint(endpoint)
+        if parsed.scheme in {"http", "https"}:
+            endpoint = parsed.geturl()
+
+        def direct_client() -> Any:
+            client = pyone.OneServer(endpoint, **kwargs)
+            validation = _direct == "validation"
+            transport = _DirectXmlRpcTransport(
+                configured_endpoint,
+                timeout,
+                validation or verify_ssl,
+                cert_dir,
+                validation=validation,
+                use_netrc=_direct not in {"validation", "context-restore"},
+            )
+            xmlrpc.client.ServerProxy.__init__(client, endpoint, transport=transport)
+            return client
+
+        self._client = (
+            direct_client() if _direct else pyone.OneServer(endpoint, timeout=timeout, **kwargs)
+        )
+        self._restore_client_factory = (
+            direct_client if not _direct and parsed.scheme in {"http", "https"} else None
+        )
+
+    @cached_property
+    def _restore_client(self) -> Any:
+        if self._restore_client_factory is None:
+            return self._client
+        return self._restore_client_factory()
 
     @property
     def name(self) -> str:
@@ -52,7 +168,7 @@ class PyoneTransport:
         """Check local binding availability without contacting OpenNebula."""
 
         try:
-            target = self._resolve_method(method)
+            target = self._resolve_method(self._client, method)
         except (AttributeError, TypeError):
             return False
         return callable(target)
@@ -61,8 +177,14 @@ class PyoneTransport:
         """Resolve and invoke a dotted PyONE method."""
 
         try:
-            target = self._resolve_method(method)
+            client = self._restore_client if is_whole_vm_restore(method, args) else self._client
+            target = self._resolve_method(client, method)
             return target(*args)
+        except xmlrpc.client.ProtocolError as exc:
+            error_type = AuthError if exc.errcode in {401, 407} else ApiError
+            raise error_type(
+                f"XML-RPC HTTP error {exc.errcode}.", method=method, transport=self.name
+            ) from None
         except xmlrpc.client.Fault as exc:
             raise ApiFault(
                 str(exc),
@@ -71,12 +193,28 @@ class PyoneTransport:
                 method=method,
                 transport=self.name,
             ) from exc
-        except ssl.SSLError as exc:
-            raise TlsError(str(exc), method=method, transport=self.name) from exc
-        except builtins.TimeoutError as exc:
-            raise TimeoutError(str(exc), method=method, transport=self.name) from exc
+        except HTTPError as exc:
+            exc.close()
+            message = f"XML-RPC HTTP error {exc.code}."
+            if exc.code == 401:
+                raise AuthError(message, method=method, transport=self.name) from None
+            if 300 <= exc.code < 400:
+                raise ConnectionError(message, method=method, transport=self.name) from None
+            raise ApiError(message, method=method, transport=self.name) from None
+        except ConnectionError:
+            raise
+        except IncompleteRead:
+            raise ConnectionError(
+                "Incomplete HTTP response.", method=method, transport=self.name
+            ) from None
         except OSError as exc:
-            raise ConnectionError(str(exc), method=method, transport=self.name) from exc
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            network_error: type[ConnectionError] = ConnectionError
+            if isinstance(cause, ssl.SSLError):
+                network_error = TlsError
+            elif isinstance(cause, builtins.TimeoutError):
+                network_error = TimeoutError
+            raise network_error(str(exc), method=method, transport=self.name) from exc
         except Exception as exc:  # pragma: no cover - depends on live backend
             message = str(exc)
             lowered = message.lower()
@@ -105,8 +243,9 @@ class PyoneTransport:
                 raise AuthError(message, method=method, transport=self.name) from exc
             raise ApiError(message, method=method, transport=self.name) from exc
 
-    def _resolve_method(self, method: str) -> Any:
-        current: Any = self._client
+    @staticmethod
+    def _resolve_method(client: Any, method: str) -> Any:
+        current = client
         for part in method.split("."):
             if part == "one":
                 continue

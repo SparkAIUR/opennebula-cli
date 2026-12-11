@@ -43,10 +43,10 @@ class AppState:
     _config: ResolvedConfig | None = field(default=None, init=False, repr=False)
     _client: OneClient | None = field(default=None, init=False, repr=False)
 
-    def resolve_config(self) -> ResolvedConfig:
+    def resolve_config(self, *, bind_required_context: bool = False) -> ResolvedConfig:
         """Resolve runtime config on demand."""
 
-        if self._config is None:
+        if self._config is None or bind_required_context:
             self._config = resolve_runtime_config(
                 profile_name=self.profile,
                 context_name=self.context_name,
@@ -62,12 +62,22 @@ class AppState:
                 cert_dir=self.cert_dir,
                 verbose=self.verbose,
                 debug=self.debug,
+                bind_required_context=bind_required_context,
             )
         return self._config
 
-    def client(self) -> OneClient:
+    def client(self, *, pin_xmlrpc: bool = False) -> OneClient:
         """Construct the SDK client lazily."""
 
+        if pin_xmlrpc:
+            bind_context = self.require_context is not None
+            client = OneClient._from_config(
+                self.resolve_config(bind_required_context=bind_context),
+                backend=self.backend,
+                direct="context-restore" if bind_context else "restore",
+            )
+            client.server_info()
+            return client
         if self._client is None:
             self._client = OneClient.from_config(self.resolve_config(), backend=self.backend)
             self._client.server_info()

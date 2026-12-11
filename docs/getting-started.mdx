@@ -104,21 +104,19 @@ For full schema, advanced cloud-init helpers, troubleshooting, and best practice
 
 ## Important command syntax rule
 
-Global options should appear before the resource verb:
+Connection, auth, context, and filter global options must appear before the resource verb:
 
 ```bash
-one --output json vm list
-onevm --output json list
+one --context prod --output json vm list
+onevm --context prod --output json list
 ```
 
-These are usually not valid:
+Display/formatting flags (`--output`, `--compact`, `--no-header`, `--no-pager`, `--value`, `--select`, `--sort`, `--full`, `--official-schema`) can also be placed after the subcommand:
 
 ```bash
 one vm list --output json
 onevm list --output json
 ```
-
-Exception: selected commands expose a local convenience override. For example, `one vm show 42 --output json` is supported.
 
 ## SDK quickstart
 

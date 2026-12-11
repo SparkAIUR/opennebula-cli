@@ -8,7 +8,7 @@ from typing import TypeVar
 
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeElapsedColumn
 
-from opennebula_cli.sdk.exceptions import TimeoutError
+from opennebula_cli.sdk.exceptions import ApiError, TimeoutError
 from opennebula_cli.sdk.models.common import WaitResult, normalize_value
 
 T = TypeVar("T")
@@ -24,8 +24,9 @@ def wait_for(
     timeout: float,
     poll_interval: float,
     show_progress: bool,
+    fail_predicate: Callable[[T], str | None] | None = None,
 ) -> WaitResult:
-    """Poll a resource until a predicate is satisfied."""
+    """Poll a resource until a predicate is satisfied or a failure state occurs."""
 
     deadline = time.monotonic() + timeout
     progress = Progress(
@@ -55,9 +56,14 @@ def wait_for(
                     state=state,
                     detail={"resource": normalize_value(item)},
                 )
+            if fail_predicate is not None:
+                failure = fail_predicate(item)
+                if failure is not None:
+                    raise ApiError(failure)
             if time.monotonic() > deadline:
                 raise TimeoutError(
-                    f"Timed out waiting for {resource} {resource_id} to reach target state."
+                    f"Timed out after {timeout:g}s waiting for {resource} {resource_id} "
+                    f"(last state: {state})."
                 )
             time.sleep(poll_interval)
     finally:

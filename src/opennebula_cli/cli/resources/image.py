@@ -1,25 +1,53 @@
 """Image commands."""
 
+from __future__ import annotations
+
 import typer
 
 from opennebula_cli.cli.error_handlers import raise_cli_error
 from opennebula_cli.cli.help_examples import command_epilog
 from opennebula_cli.cli.resources.official import register_official_commands
-from opennebula_cli.cli.runtime import require_state
+from opennebula_cli.cli.runtime import require_state, resolve_pool_filter_flag
 
 app = typer.Typer(no_args_is_help=True, help="Manage images.")
 
 
 @app.command(
     "list",
-    epilog=command_epilog("image", "list", "--output json"),
+    epilog=command_epilog("image", "list", "--output json", "--scope mine"),
 )
-def list_images(ctx: typer.Context) -> None:
-    """List images."""
+def list_images(
+    ctx: typer.Context,
+    scope: str | None = typer.Option(
+        None,
+        "--scope",
+        help="Pool visibility scope: all (-2, default), group (-1), mine (-3), user-group (-4).",
+    ),
+    filter_flag: int | None = typer.Option(
+        None,
+        "--filter-flag",
+        help="Explicit OpenNebula filter flag (-4..-1 or user ID >= 0; default -2 all visible).",
+    ),
+    user_id: int | None = typer.Option(
+        None,
+        "--user-id",
+        help="Filter images owned by a specific user ID.",
+    ),
+    start_id: int = typer.Option(-1, "--start-id", help="Minimum image ID for pagination."),
+    end_id: int = typer.Option(-1, "--end-id", help="Maximum image ID for pagination."),
+) -> None:
+    """List images (defaults to all visible images, filter_flag=-2)."""
 
+    resolved_filter = resolve_pool_filter_flag(scope, filter_flag, user_id)
     state = require_state(ctx)
     try:
-        state.render(state.client().image.list(), resource="image")
+        service = state.client().image
+        result = (
+            service.list_full(filter_flag=resolved_filter, start_id=start_id, end_id=end_id)
+            if state.full or state.official_schema
+            else service.list(filter_flag=resolved_filter, start_id=start_id, end_id=end_id)
+        )
+        state.render(result, resource="image")
     except Exception as exc:
         raise_cli_error(exc)
 

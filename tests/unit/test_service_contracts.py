@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError
+from opennebula_cli.sdk.exceptions import ApiError, PartialFailureError, UnsupportedCapabilityError
 from opennebula_cli.sdk.models.common import Ack, normalize_value
 from opennebula_cli.services.cluster import ClusterService
 from opennebula_cli.services.group import GroupService
@@ -140,22 +140,43 @@ def test_vm_poweroff_does_not_replay_after_api_error() -> None:
     assert transport.calls == [("one.vm.action", ("poweroff", 9))]
 
 
-@pytest.mark.parametrize("datastore", ["", "-1", "not-an-id"])
-def test_image_restore_rejects_invalid_datastore_without_contact(datastore: str) -> None:
-    transport = StubTransport({"one.image.restore": "42 51"})
-    with pytest.raises(ApiError, match="datastore"):
-        run_official_command(transport, "image", "restore", ["7", f"--datastore={datastore}"])
+def test_whole_vm_restore_sends_default_increment_and_all_disks_sentinels() -> None:
+    transport = StubTransport({"one.vm.restore": 7})
+    result = run_official_command(transport, "vm", "restore", ["7", "18"])
+    assert result == Ack(resource="vm", id=7, action="restore")
+    assert transport.calls == [("one.vm.restore", (7, 18, -1, -1))]
+
+
+@pytest.mark.parametrize(
+    "options,error",
+    [
+        (["--disk-idx", "0"], "Unknown vm restore option"),
+        (["19"], "Usage: vm restore"),
+    ],
+)
+def test_vm_restore_rejects_ambiguous_arguments_before_rpc(options: list[str], error: str) -> None:
+    transport = StubTransport({})
+    with pytest.raises(ApiError, match=error):
+        run_official_command(transport, "vm", "restore", ["7", "18", *options])
     assert transport.calls == []
 
 
-def test_image_restore_quotes_template_values() -> None:
-    transport = StubTransport({"one.image.restore": "42 51"})
-    run_official_command(
-        transport, "image", "restore", ["7", "-d", "0", "--name", 'e2e-"quoted"\\name']
-    )
-    assert transport.calls == [
-        ("one.image.restore", (7, 0, 'NAME = "e2e-\\"quoted\\"\\\\name"\n'))
-    ]
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--name", "--disk-id"],
+        ["-d", "2", "--datastore=3", "--disk_id", "0", "--disk-id=1"],
+        ["--no_nic=false", "--no-ip", "false"],
+        ["--increment", "99"],
+        ["--increment=99"],
+        ["--name", "--increment"],
+    ],
+)
+def test_unavailable_image_restore_ignores_legacy_option_values(options: list[str]) -> None:
+    transport = StubTransport({})
+    with pytest.raises(UnsupportedCapabilityError, match="cannot guarantee the recovery point"):
+        ImageService(transport).run_official("restore", ["18", *options])
+    assert transport.calls == []
 
 
 def test_vm_disk_attach_builds_single_disk_template() -> None:

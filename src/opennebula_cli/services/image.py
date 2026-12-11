@@ -17,10 +17,29 @@ class ImageService:
     def __init__(self, transport: OpenNebulaTransport) -> None:
         self._transport = transport
 
-    def list(self) -> list[Image]:
-        raw = self._transport.call("one.imagepool.info", -2, -1, -1)
+    def list(
+        self,
+        *,
+        filter_flag: int = -2,
+        start_id: int = -1,
+        end_id: int = -1,
+    ) -> list[Image]:
+        raw = self._transport.call("one.imagepool.info", filter_flag, start_id, end_id)
         items = ensure_list(object_get(raw, "IMAGE"))
         return [Image.from_raw(item) for item in items]
+
+    def list_full(
+        self,
+        *,
+        filter_flag: int = -2,
+        start_id: int = -1,
+        end_id: int = -1,
+    ) -> builtins.list[dict[str, Any]]:
+        """Return normalized raw image pool entries without dropping OpenNebula fields."""
+
+        raw = self._transport.call("one.imagepool.info", filter_flag, start_id, end_id)
+        items = ensure_list(object_get(raw, "IMAGE"))
+        return [normalize_mapping(item) for item in items]
 
     def show(self, image_id: int) -> Image:
         raw = self._transport.call("one.image.info", image_id)

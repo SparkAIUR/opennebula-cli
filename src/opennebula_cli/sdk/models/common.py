@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import base64
+import math
+import xmlrpc.client
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import fields, is_dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -50,7 +58,12 @@ def int_or_none(value: object) -> int | None:
         return None
 
 
-def state_pair(raw: object, *, state_key: str = "STATE") -> tuple[str, int | None]:
+def state_pair(
+    raw: object,
+    *,
+    state_key: str = "STATE",
+    labels: Sequence[str] | None = None,
+) -> tuple[str, int | None]:
     """Normalize a state label while always retaining its numeric ID when present."""
 
     state_id = int_or_none(object_get(raw, state_key))
@@ -58,9 +71,34 @@ def state_pair(raw: object, *, state_key: str = "STATE") -> tuple[str, int | Non
     if label not in (None, ""):
         return (str(label), state_id)
     if state_id is not None:
+        if labels is not None and 0 <= state_id < len(labels):
+            return (labels[state_id], state_id)
         return (f"UNKNOWN_{state_id}", state_id)
     value = object_get(raw, state_key, "")
     return (str(value), None)
+
+
+def enum_label(
+    raw: object,
+    *,
+    key: str,
+    labels: Sequence[str],
+) -> str | None:
+    """Normalize an OpenNebula numeric or string enum field to a canonical label."""
+
+    explicit = object_get(raw, f"{key}_STR")
+    if explicit not in (None, ""):
+        return str(explicit)
+    raw_value = object_get(raw, key)
+    if raw_value in (None, ""):
+        return None
+    idx = int_or_none(raw_value)
+    if idx is not None:
+        if 0 <= idx < len(labels):
+            return labels[idx]
+        return f"UNKNOWN_{idx}"
+    text = str(raw_value)
+    return text or None
 
 
 def _public_object_items(raw: object) -> list[tuple[str, object]]:
@@ -78,6 +116,16 @@ def _public_object_items(raw: object) -> list[tuple[str, object]]:
     ]
 
 
+def _normalize_decimal(raw: Decimal) -> int | float | str:
+    if not raw.is_finite():
+        return str(raw)
+    exponent = raw.as_tuple().exponent
+    if isinstance(exponent, int) and exponent >= 0:
+        return int(raw)
+    as_float = float(raw)
+    return as_float if math.isfinite(as_float) else str(raw)
+
+
 def normalize_mapping(
     raw: object,
     *,
@@ -88,7 +136,7 @@ def normalize_mapping(
     if isinstance(raw, BaseModel):
         return raw.model_dump(mode="json")
 
-    seen = _seen or set()
+    seen = _seen if _seen is not None else set()
     raw_id = id(raw)
     if raw_id in seen:
         return {}
@@ -100,6 +148,16 @@ def normalize_mapping(
         finally:
             seen.remove(raw_id)
 
+    if is_dataclass(raw) and not isinstance(raw, type):
+        seen.add(raw_id)
+        try:
+            return {
+                field_info.name: normalize_value(getattr(raw, field_info.name), _seen=seen)
+                for field_info in fields(raw)
+            }
+        finally:
+            seen.remove(raw_id)
+
     object_items = _public_object_items(raw)
     if object_items:
         seen.add(raw_id)
@@ -108,7 +166,7 @@ def normalize_mapping(
         finally:
             seen.remove(raw_id)
 
-    return {"value": raw}
+    return {"value": normalize_value(raw, _seen=seen)}
 
 
 def normalize_value(raw: object, *, _seen: set[int] | None = None) -> Any:
@@ -116,23 +174,33 @@ def normalize_value(raw: object, *, _seen: set[int] | None = None) -> Any:
 
     if isinstance(raw, BaseModel):
         return raw.model_dump(mode="json")
+    if isinstance(raw, Enum):
+        return normalize_value(raw.value, _seen=_seen)
     if raw is None or isinstance(raw, (str, int, float, bool)):
         return raw
+    if isinstance(raw, Decimal):
+        return _normalize_decimal(raw)
+    if isinstance(raw, (datetime, date)):
+        return raw.isoformat()
+    if isinstance(raw, Path):
+        return str(raw)
+    if isinstance(raw, xmlrpc.client.DateTime):
+        return str(raw.value)
+    if isinstance(raw, xmlrpc.client.Binary):
+        return base64.b64encode(bytes(raw.data)).decode("ascii")
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw).decode("utf-8", errors="replace")
 
-    seen = _seen or set()
+    seen = _seen if _seen is not None else set()
     raw_id = id(raw)
     if raw_id in seen:
         return None
 
+    if is_dataclass(raw) and not isinstance(raw, type):
+        return normalize_mapping(raw, _seen=seen)
     if isinstance(raw, Mapping):
         return normalize_mapping(raw, _seen=seen)
-    if isinstance(raw, list):
-        seen.add(raw_id)
-        try:
-            return [normalize_value(item, _seen=seen) for item in raw]
-        finally:
-            seen.remove(raw_id)
-    if isinstance(raw, tuple):
+    if isinstance(raw, (list, tuple, set, frozenset)):
         seen.add(raw_id)
         try:
             return [normalize_value(item, _seen=seen) for item in raw]
@@ -140,7 +208,7 @@ def normalize_value(raw: object, *, _seen: set[int] | None = None) -> Any:
             seen.remove(raw_id)
     if _public_object_items(raw):
         return normalize_mapping(raw, _seen=seen)
-    return raw
+    return str(raw)
 
 
 class Ack(BaseModel):
@@ -152,6 +220,21 @@ class Ack(BaseModel):
     id: int
     action: str
     message: str | None = None
+
+
+class UpdatePreview(BaseModel):
+    """Dry-run or diff preview for a template/config update."""
+
+    model_config = ConfigDict(frozen=True)
+
+    resource: str
+    id: int
+    action: str
+    mode: str
+    dry_run: bool = True
+    payload: str
+    diff: str = ""
+    changes: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class WaitSpec(BaseModel):

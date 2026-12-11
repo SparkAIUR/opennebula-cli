@@ -19,7 +19,11 @@ def list_datastores(ctx: typer.Context) -> None:
 
     state = require_state(ctx)
     try:
-        state.render(state.client().datastore.list(), resource="datastore")
+        service = state.client().datastore
+        result = (
+            service.list_full() if state.full or state.official_schema else service.list()
+        )
+        state.render(result, resource="datastore")
     except Exception as exc:
         raise_cli_error(exc)
 

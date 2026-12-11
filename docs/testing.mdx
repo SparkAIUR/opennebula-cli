@@ -10,7 +10,7 @@ uv run mypy src
 uv run pytest
 uv run python tools/check_catalog_schema.py
 uv run python tools/check_command_coverage.py
-uv run python tools/check_release_version.py --tag v7.4.1
+uv run python tools/check_release_version.py --tag v7.4.2
 uv build
 ```
 
@@ -31,16 +31,20 @@ just snapshot
 - contract and golden tests for imported private live observations
 - E2E tests for live OpenNebula validation when environment variables are present
 
-The [7.4.1 upstream audit](upstream-compatibility) records the tagged source
-comparison and the local XML-RPC protocol matrix. Run it separately with:
+The [upstream compatibility audit](upstream-compatibility) records the upstream
+references and local XML-RPC protocol matrix for 7.4.0 through 7.4.2. Run the matrix with:
 
 ```bash
 uv run pytest tests/integration/test_local_741_contract.py
 ```
 
-This matrix covers version negotiation, VM reads, backup restore arguments,
-authorization errors, and existing VM-group membership errors through PyONE,
-raw XML-RPC, and automatic routing. It is local fixture evidence.
+The local matrix covers version negotiation, VM and image reads, whole-VM
+restore with the default sentinels, both VM restore fault formats, and duplicate
+VM-group membership faults. It checks that image restore and explicit VM restore
+selectors stop before contact, that a literal XML-RPC image restore reports
+authorization faults, and that raw mutations submit once when the connection drops.
+The 7.0.2 fixture also checks CLI version negotiation followed by one whole-VM
+restore request.
 
 ## Read-only live capture
 
@@ -115,5 +119,16 @@ No production mutation was performed for 7.4. OneForm was not configured in DR. 
 Run the sanitized named-context validator with:
 
 ```bash
-uv run python tools/validate_readonly_context.py --context <name>
+uv run python tools/validate_readonly_context.py --context <name> --expect-version 7.4.2
 ```
+
+The validator forces each XML-RPC backend in turn, denies mutations, and checks
+the authenticated server version before listing resources on that backend.
+Authenticated validation requests connect directly over the configured HTTP
+or HTTPS endpoint and reject redirects. HTTPS checks always verify the server
+certificate and add any configured CA directory to the default trust roots.
+The validator skips configured OneForm endpoints with the reason
+`credentials_not_authorized`. This release authorizes no OneForm service
+credentials for validation.
+See the [compatibility audit](upstream-compatibility) for commit-specific
+production evidence and the pending readback for the final release candidate.

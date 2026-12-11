@@ -34,9 +34,8 @@ uv run one --help
 uv run onevm --help
 ```
 
-The development version is `7.4.1`, reviewed against upstream `release-7.4.1`.
-See [the compatibility audit](docs/upstream-compatibility.mdx) for source revisions,
-local protocol coverage, and remaining live-validation gates.
+This checkout targets OpenNebula 7.4.2 EE. See the [compatibility audit](docs/upstream-compatibility.mdx)
+for upstream references and validation results.
 
 ## Authenticate safely
 
@@ -237,17 +236,11 @@ Implemented but not yet fully live-validated on disposable fixtures:
 
 Workflow and state/context additions are validated through unit/integration test coverage and runnable docs examples.
 
-The `7.4.1` development update adds local protocol coverage for 7.4.0/7.4.1
-through PyONE, raw XML-RPC, and automatic routing. `image restore` now requires
-`--datastore ID` or `-d ID` and sends the upstream restore-options template:
-
-```bash
-one --output json image restore 18 --datastore 2 --no-ip --name e2e-restored
-oneimage restore 18 -d 2 --increment 0 --disk-id 1
-```
-
-These commands create resources. The examples describe the interface; this
-update has not been run against a live 7.4.1 server.
+The 7.4.2 release includes local protocol coverage for 7.4.0 through 7.4.2
+via PyONE, raw XML-RPC, and automatic routing. Image restore is unavailable
+through the CLI command and its SDK equivalent on the 7.0 and 7.4 profiles.
+OpenNebula can select an earlier recovery point even when no increment is
+specified. The command stops before contacting the server.
 
 ## Configuration and profiles
 
@@ -359,15 +352,17 @@ These scripts intentionally cover the repeatable host-preparation and read-only 
 Public package versions now mirror the OpenNebula compatibility target.
 
 - current release: `7.4.0`
-- development version: `7.4.1`
+- version in this checkout: `7.4.2`
 - compatibility targets: OpenNebula `7.4.x` and retained `7.0.x`
 - historical bootstrap release: `0.1.0`
 
-Release tags must always match `project.version` exactly:
+Release tags must match `project.version` exactly. After the release changes
+are integrated, check out the integrated commit and run the release preflight
+before tagging it.
 
 ```bash
-uv run python tools/check_release_version.py --tag v7.4.1
-git tag -a v7.4.1 -m "Release v7.4.1"
+uv run python tools/check_release_version.py --tag v7.4.2
+git tag -a v7.4.2 -m "Release v7.4.2"
 ```
 
 ## Docs
@@ -400,7 +395,7 @@ If you use [`just`](https://github.com/casey/just), an equivalent workflow is:
 ```bash
 just check
 just build
-just release-preflight v7.4.1
+just release-preflight v7.4.2
 ```
 
 ## License
