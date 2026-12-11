@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 
 import click
 import typer
@@ -60,5 +61,8 @@ def raise_cli_error(exc: Exception) -> None:
             }
         typer.echo(json.dumps({"error": detail}, separators=(",", ":")), err=True)
     else:
+        if getattr(state, "debug", False):
+            tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            typer.echo(tb.rstrip(), err=True)
         typer.echo(f"Error: {exc}", err=True)
     raise typer.Exit(code)

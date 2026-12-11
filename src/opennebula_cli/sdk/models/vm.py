@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import difflib
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from opennebula_cli.sdk.models.common import int_or_none, normalize_value, object_get
+from opennebula_cli.sdk.models.common import ensure_list, int_or_none, normalize_value, object_get
 
 VM_STATES = (
     "INIT",
@@ -99,6 +100,55 @@ LCM_STATES = (
 )
 
 
+def validate_vm_wait_states(state: str | None, lcm_state: str | None) -> tuple[str, str | None]:
+    """Validate and normalize VM wait target states, failing fast on invalid or swapped names."""
+
+    normalized_state = state.strip().upper() if state is not None and state.strip() else None
+    normalized_lcm = (
+        lcm_state.strip().upper() if lcm_state is not None and lcm_state.strip() else None
+    )
+
+    if normalized_state is None and normalized_lcm is None:
+        raise ValueError(
+            "Provide --state or --lcm-state. "
+            f"Valid VM states: {', '.join(VM_STATES)}."
+        )
+
+    if normalized_state is None:
+        normalized_state = "ACTIVE"
+
+    if normalized_state in LCM_STATES:
+        raise ValueError(
+            f"Invalid VM state '{normalized_state}': '{normalized_state}' is an LCM state, "
+            f"not a VM state. Try '--state ACTIVE --lcm-state {normalized_state}'. "
+            f"Valid VM states: {', '.join(VM_STATES)}."
+        )
+
+    if normalized_state not in VM_STATES:
+        matches = difflib.get_close_matches(normalized_state, VM_STATES, n=3, cutoff=0.5)
+        hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+        raise ValueError(
+            f"Unknown VM state '{normalized_state}'.{hint} "
+            f"Valid VM states: {', '.join(VM_STATES)}."
+        )
+
+    if normalized_lcm is not None:
+        if normalized_lcm in VM_STATES:
+            raise ValueError(
+                f"Invalid LCM state '{normalized_lcm}': '{normalized_lcm}' is a VM state, "
+                f"not an LCM state. Try '--state {normalized_lcm}'."
+            )
+        if normalized_lcm not in LCM_STATES:
+            matches = difflib.get_close_matches(normalized_lcm, LCM_STATES, n=3, cutoff=0.5)
+            hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+            raise ValueError(
+                f"Unknown LCM state '{normalized_lcm}'.{hint} "
+                f"Valid LCM states include: LCM_INIT, PROLOG, BOOT, RUNNING, SHUTDOWN_POWEROFF."
+            )
+
+    return normalized_state, normalized_lcm
+
+
 def _enum_label(raw: object, labels: tuple[str, ...]) -> str:
     value = object_get(raw, "value", raw)
     if isinstance(value, int):
@@ -107,6 +157,15 @@ def _enum_label(raw: object, labels: tuple[str, ...]) -> str:
         index = int(value)
         return labels[index] if 0 <= index < len(labels) else value
     return str(value)
+
+
+def _latest_history_entry(history: object) -> object | None:
+    if not history:
+        return None
+    entries = ensure_list(object_get(history, "HISTORY"))
+    if entries:
+        return entries[-1]
+    return history
 
 
 class Vm(BaseModel):
@@ -121,6 +180,7 @@ class Vm(BaseModel):
     lcm_state: str | None = None
     lcm_state_id: int | None = None
     host: str | None = None
+    host_id: int | None = None
     ips: list[str] = Field(default_factory=list)
     template: dict[str, Any] = Field(default_factory=dict)
     user_template: dict[str, Any] = Field(default_factory=dict)
@@ -129,7 +189,7 @@ class Vm(BaseModel):
     def from_raw(cls, raw: object) -> Vm:
         template = normalize_value(object_get(raw, "TEMPLATE", {}))
         user_template = normalize_value(object_get(raw, "USER_TEMPLATE", {}))
-        history = object_get(raw, "HISTORY_RECORDS")
+        latest_history = _latest_history_entry(object_get(raw, "HISTORY_RECORDS"))
         ips: list[str] = []
         if isinstance(template, dict):
             nic = template.get("NIC")
@@ -146,8 +206,9 @@ class Vm(BaseModel):
         if lcm_state_raw is None:
             lcm_state_raw = _enum_label(object_get(raw, "LCM_STATE", ""), LCM_STATES)
         lcm_state = str(lcm_state_raw) or None
-        history_host = object_get(history, "HOSTNAME", None) if history else None
-        host = str(history_host) if history_host else None
+        history_host = object_get(latest_history, "HOSTNAME", None) if latest_history else None
+        host = str(history_host) if history_host not in (None, "") else None
+        host_id = int_or_none(object_get(latest_history, "HID", None)) if latest_history else None
         normalized_template = template if isinstance(template, dict) else {"value": template}
         normalized_user_template = (
             user_template if isinstance(user_template, dict) else {"value": user_template}
@@ -160,6 +221,7 @@ class Vm(BaseModel):
             lcm_state=lcm_state,
             lcm_state_id=int_or_none(object_get(raw, "LCM_STATE")),
             host=host,
+            host_id=host_id,
             ips=ips,
             template=normalized_template,
             user_template=normalized_user_template,

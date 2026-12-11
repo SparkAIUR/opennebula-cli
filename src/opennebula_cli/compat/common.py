@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 
 from opennebula_cli.cli.app import app
+from opennebula_cli.cli.argv import hoist_global_options
 
 GLOBAL_OPTIONS_WITH_VALUES = {
     "--profile",
@@ -24,6 +25,8 @@ GLOBAL_OPTIONS_WITH_VALUES = {
     "--sort",
 }
 GLOBAL_FLAG_OPTIONS = {
+    "--version",
+    "-V",
     "--no-pager",
     "--no-verify",
     "--verbose",
@@ -44,7 +47,7 @@ def _split_compat_argv(argv: list[str]) -> tuple[list[str], list[str]]:
     remainder = list(argv)
     while remainder:
         token = remainder[0]
-        if token in {"--help", "-h"}:
+        if token in {"--help", "-h", "--"}:
             break
         if token in GLOBAL_FLAG_OPTIONS:
             global_args.append(remainder.pop(0))
@@ -66,5 +69,7 @@ def run_compat(resource: str) -> None:
     """Rewrite argv to the canonical form and execute the Typer app."""
 
     global_args, remainder = _split_compat_argv(sys.argv[1:])
-    sys.argv = ["one", *global_args, resource, *remainder]
+    hoisted_remainder = hoist_global_options(remainder)
+    hoisted_display, clean_remainder = _split_compat_argv(hoisted_remainder)
+    sys.argv = ["one", *global_args, *hoisted_display, resource, *clean_remainder]
     app()

@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from opennebula_cli.sdk.models.common import normalize_value, object_get, state_pair
+from opennebula_cli.sdk.models.enums import HOST_STATES
 
 
 class Host(BaseModel):
@@ -24,7 +25,7 @@ class Host(BaseModel):
 
     @classmethod
     def from_raw(cls, raw: object) -> Host:
-        state, state_id = state_pair(raw)
+        state, state_id = state_pair(raw, labels=HOST_STATES)
         return cls(
             id=int(object_get(raw, "ID", 0)),
             name=str(object_get(raw, "NAME", "")),

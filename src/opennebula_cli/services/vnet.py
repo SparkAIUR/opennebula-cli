@@ -28,6 +28,15 @@ class VnetService:
         items = ensure_list(object_get(raw, "VNET"))
         return [Vnet.from_raw(item) for item in items]
 
+    def list_full(
+        self, *, filter_flag: int = -2, start_id: int = -1, end_id: int = -1
+    ) -> builtins.list[dict[str, Any]]:
+        """Return normalized raw virtual network pool entries without dropping OpenNebula fields."""
+
+        raw = self._transport.call("one.vnpool.info", filter_flag, start_id, end_id)
+        items = ensure_list(object_get(raw, "VNET"))
+        return [normalize_mapping(item) for item in items]
+
     def show(self, vnet_id: int) -> Vnet:
         raw = self._transport.call("one.vn.info", vnet_id, False)
         return Vnet.from_raw(raw)

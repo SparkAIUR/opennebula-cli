@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, is_dataclass
-
-from pydantic import BaseModel
 
 from opennebula_cli.sdk.exceptions import ApiError
+from opennebula_cli.sdk.models.common import normalize_value
 
 
 def _plain(value: object) -> object:
-    if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
-    if is_dataclass(value) and not isinstance(value, type):
-        return asdict(value)
-    return value
+    return normalize_value(value)
 
 
 def field_value(value: object, path: str) -> object:
@@ -41,6 +35,13 @@ def field_value(value: object, path: str) -> object:
     return current
 
 
+def _matches_filter(item: object, path: str, expected: str) -> bool:
+    try:
+        return str(field_value(item, path)) == expected
+    except ApiError:
+        return False
+
+
 def transform_output(
     data: object,
     *,
@@ -58,7 +59,7 @@ def transform_output(
             raise ApiError("--filter must use path=value syntax")
         if not isinstance(transformed, list):
             raise ApiError("--filter requires list output")
-        transformed = [item for item in transformed if str(field_value(item, path)) == expected]
+        transformed = [item for item in transformed if _matches_filter(item, path, expected)]
     if sort_field:
         if not isinstance(transformed, list):
             raise ApiError("--sort requires list output")

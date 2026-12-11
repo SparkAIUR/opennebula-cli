@@ -75,9 +75,7 @@ Global options are handled by the root application:
 - `--compact`, `--value`, `--select`, `--filter`, `--sort`, `--no-header`
 - `--full`, `--official-schema`
 
-Prefer placing them before the resource verb.
-
-This is required for most commands. Selected commands may provide local convenience overrides. For example, `one vm show 42 --output json` is supported.
+Prefer placing them before the resource verb, especially for connection, auth, context, and filtering flags (`--profile`, `--context`, `--backend`, `--timeout`, `--filter`, `--debug`). Unambiguous display options (`--output`, `--compact`, `--no-header`, `--no-pager`, `--value`, `--select`, `--sort`, `--full`, `--official-schema`) are hoisted automatically on both `one` and `one<resource>` wrappers up to `--`.
 
 Resource options stay on the subcommand itself:
 
@@ -122,7 +120,16 @@ Waiter-enabled lifecycle paths:
 
 - `vm poweroff --wait`
 - `vm poweroff-hard --wait`
+- `vm resume --wait`
+- `vm reboot --wait` / `vm reboot-hard --wait`
+- `vm undeploy --wait`
+- `vm terminate --wait`
+- `vm suspend --wait`
+- `vm stop --wait`
+- `vm migrate --wait`
+- `vm resize --wait`
 - `vm wait`
+- `template instantiate --wait`
 - `workflow vm init --wait-ready`
 - `workflow vm apply --wait-ready`
 

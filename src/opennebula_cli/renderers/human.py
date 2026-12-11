@@ -29,6 +29,8 @@ def render_table(items: list[dict[str, object]], *, ctx: RenderContext) -> None:
     if not items:
         ctx.console.print("No results.")
         return
+    if view_columns and not any(column.key in items[0] for column in view_columns):
+        view_columns = []
     if not ctx.interactive:
         columns = [column.key for column in view_columns] or list(items[0].keys())
         for item in items:

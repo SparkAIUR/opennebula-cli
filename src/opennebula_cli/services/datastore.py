@@ -28,6 +28,13 @@ class DatastoreService:
         items = ensure_list(object_get(raw, "DATASTORE"))
         return [Datastore.from_raw(item) for item in items]
 
+    def list_full(self) -> builtins.list[dict[str, Any]]:
+        """Return normalized raw datastore pool entries without dropping OpenNebula fields."""
+
+        raw = self._transport.call("one.datastorepool.info")
+        items = ensure_list(object_get(raw, "DATASTORE"))
+        return [normalize_mapping(item) for item in items]
+
     def show(self, datastore_id: int) -> Datastore:
         raw = self._transport.call("one.datastore.info", datastore_id)
         return Datastore.from_raw(raw)

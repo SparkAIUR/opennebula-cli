@@ -187,6 +187,10 @@ def section(name: str, attrs: Sequence[tuple[str, object]]) -> str:
 
 
 def read_template_file(path_raw: str) -> str:
+    if path_raw == "-":
+        import sys
+
+        return sys.stdin.read()
     path = Path(path_raw).expanduser()
     try:
         return path.read_text(encoding="utf-8")
@@ -501,12 +505,17 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
         )
         enforce = "enforce" in parsed.flags
         live = "live" in parsed.flags
+        poff = "poff" in parsed.flags
+        poff_hard = "poff_hard" in parsed.flags
+        migrate_type = 2 if poff_hard else (1 if poff else 0)
         results: list[Ack] = []
         for vm_id in ids:
             if verb == "deploy":
                 transport.call(f"{prefix}.deploy", vm_id, host_id, enforce, datastore_id)
             else:
-                transport.call(f"{prefix}.migrate", vm_id, host_id, live, enforce, datastore_id)
+                transport.call(
+                    f"{prefix}.migrate", vm_id, host_id, live, enforce, datastore_id, migrate_type
+                )
             results.append(_ack("vm", vm_id, verb))
         return results
     if verb == "resize":
@@ -582,7 +591,12 @@ def _run_vm(transport: OpenNebulaTransport, verb: str, parsed: ParsedArgs) -> ob
             template_text = template_from_args(
                 ParsedArgs(positionals[1:], parsed.options, parsed.flags)
             )
-            transport.call(f"{prefix}.updateconf", vm_id, template_text)
+            append = (
+                "append" in parsed.flags
+                or "merge" in parsed.flags
+                or parsed.options.get("append", "").lower() == "true"
+            )
+            transport.call(f"{prefix}.updateconf", vm_id, template_text, 1 if append else 0)
         return _ack("vm", vm_id, verb)
     if verb in {"ssh", "vnc", "port-forward"}:
         vm_id = int(require_positionals(parsed, 1, f"{verb} <vmid>")[0])

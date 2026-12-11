@@ -19,7 +19,11 @@ def list_hosts(ctx: typer.Context) -> None:
 
     state = require_state(ctx)
     try:
-        state.render(state.client().host.list(), resource="host")
+        service = state.client().host
+        result = (
+            service.list_full() if state.full or state.official_schema else service.list()
+        )
+        state.render(result, resource="host")
     except Exception as exc:
         raise_cli_error(exc)
 
