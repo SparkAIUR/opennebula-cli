@@ -55,6 +55,13 @@ from opennebula_cli.services.host import HostService
 from opennebula_cli.services.image import ImageService
 from opennebula_cli.services.official import run_official_command
 from opennebula_cli.services.template import TemplateService
+from opennebula_cli.services.template_patch import (
+    VM_UPDATECONF_SECTIONS,
+    build_update_plan,
+    merge_template_dicts,
+    parse_one_template,
+    render_one_template,
+)
 from opennebula_cli.services.vm import VmService
 from opennebula_cli.services.vnet import VnetService
 from opennebula_cli.transports.policy import PolicyTransport
@@ -757,3 +764,260 @@ def test_doctor_reports_cli_version_git_hash_and_check_services(
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Stage 3 Review Regression Tests
+# ---------------------------------------------------------------------------
+
+
+def test_template_patch_multiline_quotes_escaped_backslashes_and_repeated_vectors() -> None:
+    raw = (
+        "# top comment\n"
+        'START_SCRIPT = "#!/bin/sh\n'
+        "# keep comment inside script\n"
+        'echo \\"hi\\\\there\\""\n'
+        'PCI = [ VENDOR = "10de", DEVICE = "2204" ]\n'
+        'PCI = [ VENDOR = "8086", DEVICE = "1521" ]\n'
+        'RAW = [ TYPE = "kvm", DATA = "<devices/>" ]\n'
+    )
+    parsed = parse_one_template(raw)
+    assert parsed["START_SCRIPT"] == '#!/bin/sh\n# keep comment inside script\necho "hi\\there"'
+    assert isinstance(parsed["PCI"], list) and len(parsed["PCI"]) == 2
+    assert parsed["RAW"] == {"TYPE": "kvm", "DATA": "<devices/>"}
+
+    rendered = render_one_template(parsed)
+    assert rendered.count("PCI = [") == 2
+    reparsed = parse_one_template(rendered)
+    assert reparsed["START_SCRIPT"] == parsed["START_SCRIPT"]
+    assert reparsed["PCI"] == parsed["PCI"]
+
+    with pytest.raises(ApiError, match="repeated section"):
+        merge_template_dicts(parsed, {"PCI": {"VENDOR": "1234"}}, merge_vectors=True)
+
+    single_list_merged = merge_template_dicts(
+        {"PCI": [{"VENDOR": "10de", "DEVICE": "2204"}]},
+        {"PCI": {"DEVICE": "2208"}},
+        merge_vectors=True,
+    )
+    assert single_list_merged["PCI"] == {"VENDOR": "10de", "DEVICE": "2208"}
+
+
+def test_update_plan_scopes_vm_updateconf_diff_and_template_append_vector_replace() -> None:
+    full_vm_template = {
+        "VMID": "574",
+        "MEMORY": "8192",
+        "DISK": [{"DISK_ID": "0", "CEPH_SECRET": "super-secret"}],
+        "FEATURES": {"ACPI": "yes", "GUEST_AGENT": "NO"},
+        "OS": {"ARCH": "x86_64", "BOOT": "disk0"},
+    }
+    merge_plan = build_update_plan(
+        resource="vm",
+        resource_id=574,
+        action="updateconf",
+        current_section=full_vm_template,
+        managed_sections=VM_UPDATECONF_SECTIONS,
+        raw_text=None,
+        set_items=["FEATURES.GUEST_AGENT=yes"],
+    )
+    assert "DISK" not in merge_plan.diff
+    assert "super-secret" not in merge_plan.diff
+    assert "MEMORY" not in merge_plan.diff
+    assert merge_plan.changes == {"added": [], "updated": ["FEATURES.GUEST_AGENT"], "removed": []}
+
+    replace_plan = build_update_plan(
+        resource="vm",
+        resource_id=574,
+        action="updateconf",
+        current_section=full_vm_template,
+        managed_sections=VM_UPDATECONF_SECTIONS,
+        raw_text='FEATURES = [ ACPI = "yes" ]\n',
+        set_items=(),
+        replace=True,
+    )
+    assert "DISK" not in replace_plan.changes["removed"]
+    assert "MEMORY" not in replace_plan.changes["removed"]
+    assert replace_plan.changes["removed"] == ["FEATURES.GUEST_AGENT", "OS.ARCH", "OS.BOOT"]
+
+    tpl_append_plan = build_update_plan(
+        resource="template",
+        resource_id=24,
+        action="update",
+        current_section={"OS": {"ARCH": "x86_64", "BOOT": "disk0"}},
+        managed_sections=None,
+        raw_text='OS = [ MACHINE = "pc-q35-8.2" ]\n',
+        set_items=(),
+        append=True,
+        merge_vectors_on_patch=True,
+    )
+    assert tpl_append_plan.changes == {
+        "added": ["OS.MACHINE"],
+        "updated": [],
+        "removed": ["OS.ARCH", "OS.BOOT"],
+    }
+
+
+def test_piped_stdin_ignored_when_set_or_inline_resize_flags_used(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    vm_stub = SimpleNamespace(
+        updateconf=lambda vm_id, **kw: calls.append(("updateconf", kw))
+        or Ack(resource="vm", id=vm_id, action="updateconf"),
+        resize=lambda vm_id, body, **kw: calls.append(("resize", {"body": body, **kw}))
+        or Ack(resource="vm", id=vm_id, action="resize"),
+    )
+    tpl_stub = SimpleNamespace(
+        update=lambda tpl_id, **kw: calls.append(("tpl_update", kw))
+        or Ack(resource="template", id=tpl_id, action="update"),
+    )
+    monkeypatch.setattr(
+        "opennebula_cli.cli.state.AppState.client",
+        lambda _self: SimpleNamespace(vm=vm_stub, template=tpl_stub),
+    )
+
+    res_conf = runner.invoke(
+        app,
+        ["vm", "updateconf", "574", "--set", "FEATURES.GUEST_AGENT=yes"],
+        input="GARBAGE_FROM_PIPED_STDIN = 1\n",
+    )
+    assert res_conf.exit_code == 0, res_conf.output
+    assert calls[-1][1]["template_body"] is None
+
+    res_tpl = runner.invoke(
+        app,
+        ["template", "update", "24", "--set", "OS.MACHINE=pc-q35-8.2"],
+        input="GARBAGE_FROM_PIPED_STDIN = 1\n",
+    )
+    assert res_tpl.exit_code == 0, res_tpl.output
+    assert calls[-1][1]["template_body"] is None
+
+    res_resize = runner.invoke(
+        app,
+        ["vm", "resize", "574", "--cpu", "4"],
+        input="GARBAGE_FROM_PIPED_STDIN = 1\n",
+    )
+    assert res_resize.exit_code == 0, res_resize.output
+    assert "GARBAGE" not in calls[-1][1]["body"]
+    assert 'CPU = "4"' in calls[-1][1]["body"]
+
+    res_explicit = runner.invoke(
+        app,
+        ["vm", "updateconf", "574", "-", "--append"],
+        input='FEATURES = [ GUEST_AGENT = "yes" ]\n',
+    )
+    assert res_explicit.exit_code == 0, res_explicit.output
+    assert calls[-1][1]["template_body"] == 'FEATURES = [ GUEST_AGENT = "yes" ]\n'
+
+
+@pytest.mark.parametrize(
+    "cli_args",
+    [
+        ["vm", "resize", "574", "--cpu", "4"],
+        ["vm", "updateconf", "574", "--set", "FEATURES.GUEST_AGENT=yes"],
+        ["vm", "migrate", "574", "3"],
+        ["vm", "update", "574", "--set", "NOTE=test"],
+        ["vm", "undeploy", "574"],
+        ["vm", "terminate", "574"],
+        ["vm", "suspend", "574"],
+        ["vm", "stop", "574"],
+        ["template", "update", "24", "--set", "OS.MACHINE=pc-q35-8.2"],
+    ],
+)
+def test_promoted_mutations_enforce_mutation_policy_deny_with_exit_16(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, cli_args: list[str]
+) -> None:
+    policy = PolicyTransport(
+        _StubTransport({"one.vm.info": {}, "one.template.info": {}, "one.system.version": "7.4.2"}),
+        context="spark-prod",
+    )
+    client_stub = SimpleNamespace(vm=VmService(policy), template=TemplateService(policy))
+    monkeypatch.setattr("opennebula_cli.cli.state.AppState.client", lambda _self: client_stub)
+
+    res = runner.invoke(app, cli_args)
+    assert res.exit_code == 16, res.output
+    assert "denies mutating method" in res.output
+
+
+def test_invalid_vm_id_batch_exits_cleanly_with_code_2(runner: CliRunner) -> None:
+    res = runner.invoke(app, ["vm", "stop", "abc"])
+    assert res.exit_code == 2
+    assert "Traceback" not in res.output
+
+
+def test_hoist_global_options_skips_non_hoisted_values_and_compat_wrappers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert hoist_global_options(["--password", "--full", "vm", "list"]) == [
+        "--password",
+        "--full",
+        "vm",
+        "list",
+    ]
+    assert hoist_global_options(["--filter", "--output", "vm", "list", "--compact"]) == [
+        "--compact",
+        "--filter",
+        "--output",
+        "vm",
+        "list",
+    ]
+
+    monkeypatch.setattr("opennebula_cli.cli.app.app_version", lambda: "7.4.2")
+    monkeypatch.setattr("opennebula_cli.cli.app.git_hash", lambda: "abc1234")
+    for bin_name, resource in (
+        ("onehost", "host"),
+        ("oneimage", "image"),
+        ("onetemplate", "template"),
+    ):
+        monkeypatch.setattr(sys, "argv", [bin_name, "-V"])
+        with pytest.raises(SystemExit) as exc_info:
+            run_compat(resource)
+        assert exc_info.value.code == 0
+        assert capsys.readouterr().out.strip() == "opennebula-cli 7.4.2 (abc1234)"
+
+    host_stub = SimpleNamespace(list=lambda: [Host(id=0, name="hv0", state="MONITORED")])
+    monkeypatch.setattr(
+        "opennebula_cli.cli.state.AppState.client", lambda _self: SimpleNamespace(host=host_stub)
+    )
+    monkeypatch.setattr(sys, "argv", ["onehost", "list", "--output", "json"])
+    with pytest.raises(SystemExit) as list_exc:
+        run_compat("host")
+    assert list_exc.value.code == 0
+    assert json.loads(capsys.readouterr().out)[0]["name"] == "hv0"
+
+
+def test_xml_official_schema_single_object_and_repeated_lists() -> None:
+    stream = io.StringIO()
+    render_output(
+        {
+            "ID": "574",
+            "TEMPLATE": {
+                "DISK": [{"DISK_ID": "0"}, {"DISK_ID": "1"}],
+                "PCI": [{"VENDOR": "10de"}, {"VENDOR": "8086"}],
+                "RAW": [{"TYPE": "kvm"}, {"TYPE": "kvm"}],
+            },
+            "HISTORY_RECORDS": {"HISTORY": [{"HID": "1"}, {"HID": "5"}]},
+        },
+        ctx=RenderContext(
+            console=Console(file=stream, force_terminal=False, color_system=None),
+            output="xml",
+            interactive=False,
+            no_pager=True,
+            resource="vm",
+            official_schema=True,
+        ),
+    )
+    xml_text = stream.getvalue()
+    root = ElementTree.fromstring(xml_text)
+    assert root.tag == "VM"
+    assert "<item>" not in xml_text
+    assert [n.text for n in root.findall("./TEMPLATE/DISK/DISK_ID")] == ["0", "1"]
+    assert [n.text for n in root.findall("./TEMPLATE/PCI/VENDOR")] == ["10de", "8086"]
+    assert len(root.findall("./TEMPLATE/RAW")) == 2
+    assert [n.text for n in root.findall("./HISTORY_RECORDS/HISTORY/HID")] == ["1", "5"]
+
+
+def test_normalize_decimal_overflow_falls_back_to_string() -> None:
+    huge = Decimal("1" + "0" * 400 + ".5")
+    assert normalize_value(huge) == str(huge)
+    assert isinstance(normalize_value(huge), str)

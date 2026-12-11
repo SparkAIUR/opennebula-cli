@@ -21,7 +21,7 @@ HOISTABLE_FLAG_OPTIONS: frozenset[str] = frozenset(
     }
 )
 
-NON_HOISTED_GLOBAL_OPTIONS: frozenset[str] = frozenset(
+NON_HOISTED_VALUE_OPTIONS: frozenset[str] = frozenset(
     {
         "--profile",
         "--context",
@@ -31,15 +31,24 @@ NON_HOISTED_GLOBAL_OPTIONS: frozenset[str] = frozenset(
         "--auth",
         "--user",
         "--password",
-        "--password-stdin",
         "--timeout",
-        "--no-verify",
         "--cert-dir",
+        "--filter",
+    }
+)
+
+NON_HOISTED_FLAG_OPTIONS: frozenset[str] = frozenset(
+    {
+        "--password-stdin",
+        "--no-verify",
         "--verbose",
         "-v",
         "--debug",
-        "--filter",
     }
+)
+
+NON_HOISTED_GLOBAL_OPTIONS: frozenset[str] = (
+    NON_HOISTED_VALUE_OPTIONS | NON_HOISTED_FLAG_OPTIONS
 )
 
 ALL_KNOWN_GLOBAL_OPTIONS: frozenset[str] = (
@@ -82,6 +91,14 @@ def hoist_global_options(argv: list[str]) -> list[str]:
             hoisted_values.pop(option_name, None)
             hoisted_values[option_name] = [option_name, argv[index + 1]]
             index += 2
+            continue
+        if option_name in NON_HOISTED_VALUE_OPTIONS and not separator:
+            remaining.append(token)
+            if index + 1 < len(argv):
+                remaining.append(argv[index + 1])
+                index += 2
+            else:
+                index += 1
             continue
         remaining.append(token)
         index += 1

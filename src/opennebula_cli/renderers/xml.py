@@ -18,6 +18,9 @@ OFFICIAL_XML_ITEM_TAGS: dict[str, str] = {
     "user": "USER",
     "group": "GROUP",
     "acl": "ACL",
+    "secgroup": "SECURITY_GROUP",
+    "market": "MARKETPLACE",
+    "marketapp": "MARKETPLACEAPP",
 }
 
 

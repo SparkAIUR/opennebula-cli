@@ -41,29 +41,54 @@ def _quote_value(value: object) -> str:
 
 def _strip_comments(text: str) -> str:
     lines: list[str] = []
-    for line in text.splitlines():
-        out: list[str] = []
-        in_quotes = False
-        escaped = False
-        for ch in line:
-            if escaped:
-                out.append(ch)
-                escaped = False
-                continue
-            if ch == "\\" and in_quotes:
-                out.append(ch)
-                escaped = True
-                continue
-            if ch == '"':
-                in_quotes = not in_quotes
-                out.append(ch)
-                continue
-            if ch == "#" and not in_quotes:
-                break
-            out.append(ch)
-        cleaned = "".join(out).strip()
-        if cleaned:
-            lines.append(cleaned)
+    current_line: list[str] = []
+    in_quotes = False
+    escaped = False
+    idx = 0
+    length = len(text)
+    while idx < length:
+        ch = text[idx]
+        if ch == "\r" and not in_quotes:
+            idx += 1
+            continue
+        if escaped:
+            current_line.append(ch)
+            escaped = False
+            idx += 1
+            continue
+        if ch == "\\" and in_quotes:
+            current_line.append(ch)
+            escaped = True
+            idx += 1
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            current_line.append(ch)
+            idx += 1
+            continue
+        if ch == "#" and not in_quotes:
+            while idx < length and text[idx] != "\n":
+                idx += 1
+            continue
+        if ch == "\n":
+            if in_quotes:
+                current_line.append(ch)
+            else:
+                cleaned = "".join(current_line).strip()
+                if cleaned:
+                    lines.append(cleaned)
+                current_line = []
+            idx += 1
+            continue
+        current_line.append(ch)
+        idx += 1
+    if current_line:
+        if in_quotes:
+            lines.append("".join(current_line))
+        else:
+            cleaned = "".join(current_line).strip()
+            if cleaned:
+                lines.append(cleaned)
     return "\n".join(lines)
 
 
@@ -71,7 +96,17 @@ def _unquote(token: str) -> str:
     stripped = token.strip()
     if len(stripped) >= 2 and stripped[0] == '"' and stripped[-1] == '"':
         inner = stripped[1:-1]
-        return inner.replace('\\"', '"').replace("\\\\", "\\")
+        out: list[str] = []
+        idx = 0
+        while idx < len(inner):
+            ch = inner[idx]
+            if ch == "\\" and idx + 1 < len(inner) and inner[idx + 1] in {"\\", '"'}:
+                out.append(inner[idx + 1])
+                idx += 2
+                continue
+            out.append(ch)
+            idx += 1
+        return "".join(out)
     if len(stripped) >= 2 and stripped[0] == "'" and stripped[-1] == "'":
         return stripped[1:-1]
     return stripped
@@ -279,20 +314,37 @@ def merge_template_dicts(
 ) -> dict[str, Any]:
     """Merge `patch` onto `base`, optionally merging nested vector dictionaries."""
 
-    merged: dict[str, Any] = {
-        str(k).upper(): (dict(v) if isinstance(v, Mapping) else v) for k, v in base.items()
-    }
+    merged: dict[str, Any] = {}
+    for k, v in base.items():
+        upper_k = str(k).upper()
+        if isinstance(v, Mapping):
+            merged[upper_k] = dict(v)
+        elif isinstance(v, list):
+            merged[upper_k] = [dict(item) if isinstance(item, Mapping) else item for item in v]
+        else:
+            merged[upper_k] = v
     for key_raw, value in patch.items():
         key = str(key_raw).upper()
-        if (
-            merge_vectors
-            and isinstance(value, Mapping)
-            and isinstance(merged.get(key), Mapping)
-        ):
-            combined = {str(sk).upper(): sv for sk, sv in merged[key].items()}
+        existing = merged.get(key)
+        if merge_vectors and isinstance(value, Mapping) and isinstance(existing, Mapping):
+            combined = {str(sk).upper(): sv for sk, sv in existing.items()}
             for subk, subv in value.items():
                 combined[str(subk).upper()] = subv
             merged[key] = combined
+        elif merge_vectors and isinstance(value, Mapping) and isinstance(existing, list):
+            if len(existing) == 1 and isinstance(existing[0], Mapping):
+                combined = {str(sk).upper(): sv for sk, sv in existing[0].items()}
+                for subk, subv in value.items():
+                    combined[str(subk).upper()] = subv
+                merged[key] = combined
+            elif len(existing) > 1:
+                raise ApiError(
+                    f"Cannot merge single vector '{key}' into repeated section "
+                    f"({len(existing)} entries); provide full '{key}' sections "
+                    "in a template file instead."
+                )
+            else:
+                merged[key] = {str(sk).upper(): subv for sk, subv in value.items()}
         elif isinstance(value, Mapping):
             merged[key] = {str(sk).upper(): subv for sk, subv in value.items()}
         else:
@@ -333,6 +385,13 @@ def _normalized_section(section_data: Mapping[str, Any]) -> dict[str, Any]:
         upper_key = str(key).upper()
         if isinstance(value, Mapping):
             normalized[upper_key] = {str(sk).upper(): sv for sk, sv in value.items()}
+        elif isinstance(value, list):
+            normalized[upper_key] = [
+                {str(sk).upper(): sv for sk, sv in item.items()}
+                if isinstance(item, Mapping)
+                else item
+                for item in value
+            ]
         else:
             normalized[upper_key] = value
     return normalized
@@ -366,6 +425,11 @@ def build_update_plan(
     patch_dict = merge_template_dicts(parsed_raw, {**scalars, **vectors}, merge_vectors=True)
 
     current_norm = _normalized_section(current_section or {})
+    baseline = (
+        {k: v for k, v in current_norm.items() if k in managed_sections or k in patch_dict}
+        if managed_sections is not None
+        else current_norm
+    )
 
     if replace:
         mode = "replace"
@@ -377,9 +441,9 @@ def build_update_plan(
         # File/stdin supplied with neither --append/--merge/--patch nor --replace:
         # fail fast if existing managed sections/keys would be deleted by OpenNebula replace mode.
         candidates = (
-            [sec for sec in managed_sections if sec in current_norm and current_norm[sec]]
+            [sec for sec in managed_sections if sec in baseline and baseline[sec]]
             if managed_sections is not None
-            else [k for k, v in current_norm.items() if v not in (None, "", {}, [])]
+            else [k for k, v in baseline.items() if v not in (None, "", {}, [])]
         )
         omitted = [sec for sec in candidates if sec not in patch_dict]
         if omitted:
@@ -404,20 +468,24 @@ def build_update_plan(
         if merge_vectors_on_patch and (patch or merge or bool(vectors)):
             # Client-side read-merge-write for touched vector sections (e.g. template update)
             touched_payload = merge_template_dicts(
-                {k: v for k, v in current_norm.items() if k in patch_dict},
+                {k: v for k, v in baseline.items() if k in patch_dict},
                 patch_dict,
                 merge_vectors=True,
             )
             payload = render_one_template(touched_payload)
-            after_state = merge_template_dicts(current_norm, touched_payload, merge_vectors=True)
+            after_state = merge_template_dicts(baseline, touched_payload, merge_vectors=True)
         else:
             if raw_text and raw_text.strip() and not set_items:
                 payload = raw_text if raw_text.endswith("\n") else f"{raw_text}\n"
             else:
                 payload = render_one_template(patch_dict)
-            after_state = merge_template_dicts(current_norm, patch_dict, merge_vectors=True)
+            after_state = merge_template_dicts(
+                baseline,
+                patch_dict,
+                merge_vectors=not merge_vectors_on_patch,
+            )
 
-    before_rendered = render_one_template(current_norm)
+    before_rendered = render_one_template(baseline)
     after_rendered = render_one_template(after_state)
     diff_lines = list(
         difflib.unified_diff(
@@ -432,7 +500,7 @@ def build_update_plan(
         update_type=update_type,
         payload=payload,
         diff="".join(diff_lines),
-        changes=_compute_changes(current_norm, after_state),
+        changes=_compute_changes(baseline, after_state),
     )
 
 

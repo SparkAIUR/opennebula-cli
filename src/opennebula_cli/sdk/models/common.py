@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import xmlrpc.client
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
@@ -121,7 +122,8 @@ def _normalize_decimal(raw: Decimal) -> int | float | str:
     exponent = raw.as_tuple().exponent
     if isinstance(exponent, int) and exponent >= 0:
         return int(raw)
-    return float(raw)
+    as_float = float(raw)
+    return as_float if math.isfinite(as_float) else str(raw)
 
 
 def normalize_mapping(

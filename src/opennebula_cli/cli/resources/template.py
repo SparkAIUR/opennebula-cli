@@ -189,7 +189,11 @@ def update_template(
 ) -> None:
     """Safely update a VM template with vector-preserving patch and diff preview support."""
 
-    template_body = read_template_input(file, file_opt)
+    template_body = read_template_input(
+        file,
+        file_opt,
+        allow_stdin_pipe=not bool(set_values),
+    )
     state = require_state(ctx)
     try:
         result = state.client().template.update(

@@ -18,7 +18,7 @@ from opennebula_cli.cli.runtime import (
     resolve_vm_list_state,
 )
 from opennebula_cli.config.models import CANONICAL_OUTPUT_MODE_HELP
-from opennebula_cli.sdk.exceptions import PartialFailureError
+from opennebula_cli.sdk.exceptions import ApiError, AuthError, PartialFailureError, PolicyError
 from opennebula_cli.sdk.models.common import Ack, WaitResult
 from opennebula_cli.sdk.models.vm import validate_vm_wait_states
 from opennebula_cli.services.official import parse_id_list
@@ -29,16 +29,27 @@ app = typer.Typer(no_args_is_help=True, help="Manage virtual machines.")
 _parse_duration = parse_duration
 
 
+def _parse_vm_ids(vm_ids: str) -> list[int]:
+    try:
+        return parse_id_list(vm_ids)
+    except (ValueError, ApiError) as exc:
+        raise typer.BadParameter(str(exc), param_hint="'VM_IDS'") from exc
+
+
 def _run_vm_batch(
     ids: list[int],
     action_name: str,
     fn: Callable[[int], Ack | WaitResult],
 ) -> list[Ack | WaitResult]:
+    if len(ids) == 1:
+        return [fn(ids[0])]
     results: list[Ack | WaitResult] = []
     failures: list[dict[str, object]] = []
     for vm_id in ids:
         try:
             results.append(fn(vm_id))
+        except (PolicyError, AuthError):
+            raise
         except Exception as exc:
             failures.append(
                 {
@@ -429,7 +440,7 @@ def undeploy_vm(
     """Shut down and undeploy one or more VMs."""
 
     parsed_timeout = parse_duration(timeout)
-    ids = parse_id_list(vm_ids)
+    ids = _parse_vm_ids(vm_ids)
     state = require_state(ctx)
     try:
         service = state.client().vm
@@ -479,7 +490,7 @@ def terminate_vm(
     """Terminate one or more VMs."""
 
     parsed_timeout = parse_duration(timeout)
-    ids = parse_id_list(vm_ids)
+    ids = _parse_vm_ids(vm_ids)
     state = require_state(ctx)
     try:
         service = state.client().vm
@@ -527,7 +538,7 @@ def suspend_vm(
     """Suspend one or more running VMs."""
 
     parsed_timeout = parse_duration(timeout)
-    ids = parse_id_list(vm_ids)
+    ids = _parse_vm_ids(vm_ids)
     state = require_state(ctx)
     try:
         service = state.client().vm
@@ -573,7 +584,7 @@ def stop_vm(
     """Stop one or more running VMs."""
 
     parsed_timeout = parse_duration(timeout)
-    ids = parse_id_list(vm_ids)
+    ids = _parse_vm_ids(vm_ids)
     state = require_state(ctx)
     try:
         service = state.client().vm
@@ -644,7 +655,7 @@ def migrate_vm(
         datastore if datastore is not None else (datastore_arg if datastore_arg is not None else -1)
     )
     parsed_timeout = parse_duration(timeout)
-    ids = parse_id_list(vm_ids)
+    ids = _parse_vm_ids(vm_ids)
     state = require_state(ctx)
     try:
         service = state.client().vm
@@ -703,7 +714,11 @@ def resize_vm(
     """Resize VM CPU, VCPU, or memory capacity."""
 
     parsed_timeout = parse_duration(timeout)
-    template_body = read_template_input(file, file_opt)
+    template_body = read_template_input(
+        file,
+        file_opt,
+        allow_stdin_pipe=not any(v is not None for v in (cpu, vcpu, memory)),
+    )
     inline_attrs: dict[str, str] = {}
     if cpu is not None:
         inline_attrs["CPU"] = cpu
@@ -777,7 +792,11 @@ def updateconf_vm(
 ) -> None:
     """Safely update VM configuration (`OS`, `FEATURES`, `GRAPHICS`, `CONTEXT`, etc.)."""
 
-    template_body = read_template_input(file, file_opt)
+    template_body = read_template_input(
+        file,
+        file_opt,
+        allow_stdin_pipe=not bool(set_values),
+    )
     state = require_state(ctx)
     try:
         result = state.client().vm.updateconf(
@@ -837,7 +856,11 @@ def update_vm(
 ) -> None:
     """Safely update VM user template attributes."""
 
-    template_body = read_template_input(file, file_opt)
+    template_body = read_template_input(
+        file,
+        file_opt,
+        allow_stdin_pipe=not bool(set_values),
+    )
     state = require_state(ctx)
     try:
         result = state.client().vm.update(
